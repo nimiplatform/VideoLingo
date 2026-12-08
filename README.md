@@ -1,3 +1,11 @@
+## Local desktop and Web development
+
+The `nimi` branch includes [VideoLingo v3.2.0](https://github.com/Huanshere/VideoLingo/releases/tag/v3.2.0) (`96d3fd20ad86`) and the subsequent upstream Windows test fix (`d2d5a046d975`).
+
+For this development checkout, `pnpm-workspace.yaml` resolves App Tools `0.16.0-rc.36`, SDK `0.24.0-rc.19`, Kit and its Windows native package `0.24.0-rc.31` from the shared Nimi checkout's `.nimi/local/pc-wave-tarballs/` directory. App Tools and SDK use `web-1b-termination-06dadf6/`. Kit uses `web-1b-c095cf0512/`. The Windows native archive is in the parent directory. Restoring this lock requires those archives. Install with `pnpm install --frozen-lockfile`, then run `pnpm exec nimi-app check`. With Nimi Home running and Developer Mode enabled, use `pnpm exec nimi-app dev --shell electron --list-registrations` to find an existing project and `--resume <selector>` to reopen it.
+
+For the local browser workflow, start `pnpm exec nimi-app dev --platform web` and open the App URL printed by the CLI. Sign in with the active Home account. Keep the desktop VideoLingo provider running and allow the browser registration to access its workspace in Home’s Integrations. Browser and desktop share the account’s VideoLingo model settings.
+
 ## Upstream v3.2.0 sync, published Nimi 0.24/0.16 upgrade, and 0.2.0 PC/Web candidates — 2026-11-21
 
 Merged upstream `Huanshere/VideoLingo` `main` commit `d2d5a046d97526ae4950294cc5663ad520b22f52` (`v3.2.0` series, merge-base `11048cc4a78e2a36e657224566305ff7bb1a1ad9`, fork baseline `5b3075253da58abb0c3f5f570ca5c76c6c525f45`) into `nimi`, retaining upstream Apache-2.0 attribution and bundled SIL OFL subtitle fonts (`fonts/` + `fonts/licenses/`). Adopted v3.2.0 rendered-width bilingual subtitle splitting (`core/_5_split_sub.py`), HarfBuzz/BudouX/fontTools ASS typesetting (`core/utils/typeset.py`, `subtitle_style.py`, `subtitle_fonts.py`), `ffprobe` resolution probing without `opencv-python`, cross-drive Windows `fontsdir` staging, packaged `VIDEOLINGO_FONTS_DIR` cache seeding, and dubbing LUFS loudness normalization (`core/_12_dub_to_vid.py`). New projects default to `subtitleMaxLength: 80` and `subtitleTargetMultiplier: 1.0`, while existing projects retain legacy `75 / 1.2` fallbacks so prior translation hashes remain valid.

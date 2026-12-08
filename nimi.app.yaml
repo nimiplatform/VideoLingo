@@ -1,115 +1,156 @@
+schema_version: 2
 app_id: ai.nimi.videolingo
 public_slug: videolingo
-display_name: VideoLingo
-version: 0.2.0
 profile: standalone
 manifest_role: submitted-input
+carriers:
+  - native
+  - web
+  - mobile
+surface_tone: light
+access_mode: auth-required
+locales:
+  en:
+    display_name: VideoLingo
+    summary: Import a video or recording, check its time-aligned transcript, and proofread bilingual subtitles. Open the same PC project from your browser.
+  zh:
+    display_name: VideoLingo
+    summary: 导入视频或录音，核对带时间对齐的原文，翻译并校对双语字幕。在浏览器继续处理自己电脑上的同一个项目。
 app_access:
   - runtime.consume
-  - integration.provide
-  - integration.consume
-capability_contract_refs:
-  - audio.transcribe
-  - audio.separate
-  - text.generate
-  - text.annotate
-  - audio.synthesize
-  - voice.create
-required_standardized_feature_refs: []
+  - remote.tunnel
+ai_slots:
+  - slot_id: transcribe
+    capability_contract: audio.transcribe
+    label: Speech Transcription
+    description: Speech-to-text model with word timestamps for source media.
+    required: true
+  - slot_id: translate
+    capability_contract: text.generate
+    label: Subtitle Translation
+    description: Language model for sentence splitting, translation, and subtitle polishing.
+    required: true
+  - slot_id: annotate
+    capability_contract: text.annotate
+    label: Language Analysis
+    description: Linguistic tokenization and sentence segmentation model.
+    required: true
+  - slot_id: separate
+    capability_contract: audio.separate
+    label: Vocal Separation
+    description: Optional vocal and background separation model for dubbing and enhancement.
+    required: false
+  - slot_id: speech
+    capability_contract: audio.synthesize
+    label: Dubbing Speech
+    description: Optional speech synthesis model and voice for video dubbing.
+    required: false
+  - slot_id: voice
+    capability_contract: voice.create
+    label: Reference Voice
+    description: Optional voice creation model for cloning from reference audio.
+    required: false
+remote_access:
+  mode: pc-app-tunnel
+  routes:
+    - path: /api/videolingo/health
+      methods: [GET]
+      kind: http
+    - path: /api/videolingo/commands/:command
+      methods: [POST]
+      kind: http
+    - path: /api/videolingo/voices/:kind
+      methods: [GET]
+      kind: http
+    - path: /api/videolingo/assets
+      methods: [PUT, DELETE]
+      kind: http
+    - path: /api/videolingo/media/open
+      methods: [POST]
+      kind: http
+    - path: /api/videolingo/media/:id
+      methods: [GET, HEAD, DELETE]
+      kind: http
 storage_policy:
   kind: nimi-mediated-default
+build:
+  output_dir: dist-web
+  build_command: pnpm run build:web
+  test_command: pnpm run test:app
+  targets:
+    windows-x86_64:
+      payload_path: dist-electron-package/videolingo-shell-win32-x64
+      runtime_entry: payload/videolingo-shell.exe
+      build_command: pnpm run build:electron:production
+    macos-aarch64:
+      payload_path: dist-electron-package/videolingo-shell-darwin-arm64
+      runtime_entry: payload/videolingo-shell.app/Contents/MacOS/videolingo-shell
+      build_command: pnpm run build:electron:production
 metadata:
-  summary: 串联语音转写、语言分析、双语字幕排版校对、人声分离配音与批量处理，帮你把视频和音频带入新语言。生成内容需人工校对。
   icon: docs/public/web-app-manifest-512x512.png
   release_notes: RELEASE_NOTES.md
   author: VideoLingo contributors
   homepage_url: https://github.com/nimiplatform/VideoLingo
   support_url: https://github.com/nimiplatform/VideoLingo/issues
   storefront:
-    category: video-media
-    default_locale: zh
+    schema_version: 2
+    default_locale: en
+    primary_genre: video-media
+    secondary_genres: [audio-music]
+    tag_ids: [video, translation, voice, editing]
+    brand:
+      accent_color: '#17615D'
+      surface_tone: dark
     locales:
-      zh:
-        tags:
-          - 视频翻译
-          - 双语字幕
-          - 字幕校对
-          - AI 配音
-          - 批量处理
-        highlights:
-          - title: 端到端字幕与双语排版
-            description: 串联语音转写、语言分析、反思润色翻译与按渲染宽度自动断行，支持自定义术语表并可烧录双语字幕视频。
-          - title: 独立双语字幕校对与导出
-            description: 显示字幕与配音字幕分开校对，自动校验时间轴与条目配对，用户修订与模型原稿分存，可导出 SRT 或 ZIP。
-          - title: 人声分离与多音色配音
-            description: 保留背景音轨并分离人声，支持预置音色、已有音色与参考音频配音及响度归一化，中断后保留已完成片段。
-          - title: 批量队列与本地数据可控
-            description: 支持多文件与 XLSX 任务表顺序排队及断点恢复；媒体、项目与结果保存在 Windows PC，AI 路由由 Nimi 托管。
       en:
-        display_name: VideoLingo
-        summary: Transcribe, translate, proofread bilingual subtitles, dub with vocal separation, and batch-process videos and audio on your PC. Generated output requires human review.
-        introduction: NIMI_APP.en.md
-        tags:
-          - Video Translation
-          - Bilingual Subtitles
-          - Subtitle Proofreading
-          - AI Dubbing
-          - Batch Processing
+        tagline: Turn the original voice into subtitles for another audience.
         highlights:
-          - title: End-to-End Bilingual Subtitles
-            description: Chains transcription, language analysis, reflective translation, custom glossaries, and rendered-width line wrapping with optional burn-in.
-          - title: Independent Proofreading & Export
-            description: Edit display and dubbing SRTs separately with timing and pairing checks; saved user revisions stay apart from model drafts.
-          - title: Vocal Separation & Dubbing
-            description: Separates vocals to keep original background audio, supports preset, existing, or reference voices, and retains completed clips on resume.
-          - title: Batch Queues on Your PC
-            description: Queue multiple media files or XLSX task sheets with pause and resume; projects and media stay on your Windows PC under Nimi AI routing.
+          - id: timed-transcript
+            title: Review and export a transcript
+            description: Check the language and alignment, then save plain text or a timing worksheet.
+            showcase_id: real-transcription
+          - id: paired-subtitles
+            title: Proofread two subtitle tracks
+            description: Check timing and translation side by side, save corrections, and export SRTs or a subtitled video.
+            showcase_id: subtitle-review
+      zh:
+        introduction_file: NIMI_APP.zh.md
+        tagline: 从一段原声开始，制作另一种语言的字幕。
+        highlights:
+          - id: timed-transcript
+            title: 核对转写并导出
+            description: 查看识别语言和时间单元，把原文保存为文本或带时间信息的表格。
+            showcase_id: real-transcription
+          - id: paired-subtitles
+            title: 对照校订两种语言
+            description: 核对字幕时间和双语配对，保存人工修订后导出 SRT 或烧录成片。
+            showcase_id: subtitle-review
     media:
-      cover:
-        path: assets/storefront/cover-zh.webp
-        locales:
-          en: assets/storefront/cover-en.webp
-      gallery:
-        - id: subtitle-workspace
-          kind: image
-          path: assets/storefront/cover-zh.webp
-          locales:
-            en: assets/storefront/cover-en.webp
-          caption:
-            zh: 双语字幕视频与排版参数：4 步自动完成识别、分句、翻译与烧录，预览按渲染宽度自动换行的双语成片
-            en: "Bilingual subtitle video & layout settings: run the 4-step pipeline and preview rendered-width bilingual subtitles ready to export"
-        - id: subtitle-proofread
-          kind: image
-          path: assets/storefront/subtitle-proofread-zh.webp
-          locales:
-            en: assets/storefront/subtitle-proofread-en.webp
-          caption:
-            zh: 双语字幕校对：原文与译文 SRT 并排修订并校验时间轴配对，用户修订与模型原稿分开保存
-            en: "Bilingual subtitle proofreading: edit source and translation SRTs side by side with timing checks, separate from model drafts"
-        - id: dubbing-studio
-          kind: image
-          path: assets/storefront/dubbing-studio-zh.webp
-          locales:
-            en: assets/storefront/dubbing-studio-en.webp
-          caption:
-            zh: 人声分离与配音合成：支持预置声音、已有音色或参考音频，保留原背景音轨并合成混合音频与配音视频
-            en: "Vocal separation and dubbing: pick preset, existing, or reference voices while keeping background audio and mixing dubbed output"
-        - id: batch-queue
-          kind: image
-          path: assets/storefront/batch-queue-zh.webp
-          locales:
-            en: assets/storefront/batch-queue-en.webp
-          caption:
-            zh: 批量处理队列：多项目顺序执行、逐条查看进度与导出成品，支持暂停保留进度与 XLSX 任务表导入
-            en: "Batch processing queue: run projects in order with per-item status, direct output exports, pause/resume, and XLSX task sheet import"
-        - id: pipeline-steps
-          kind: image
-          path: assets/storefront/pipeline-steps-zh.webp
-          locales:
-            en: assets/storefront/pipeline-steps-en.webp
-          caption:
-            zh: 分步识别与处理：查看语音转写原文、时间单元计数并导出 transcript.txt 或清理后的分块表格
-            en: "Step-by-step recognition: inspect source transcripts, alignment unit counts, and export transcript.txt or cleaned chunk tables"
+      capsule_wide:
+        default: assets/storefront/film-viewer-capsule.webp
+        alt: { zh: 暗青色剪片台上的胶片阅片器。, en: An illuminated film viewer on a teal editing bench. }
+      hero_banner:
+        default: assets/storefront/film-viewer-hero.webp
+        focal_point: { x: 0.78, y: 0.51 }
+        alt: { zh: 右侧胶片阅片器映出暮色海浪和双轨字幕状光带。, en: A film viewer on the right shows waves at dusk above two glowing caption tracks. }
+      showcase:
+        - id: real-transcription
+          kind: poster
+          target_carrier: hosted-web
+          is_fictional_sample: true
+          default: assets/storefront/web-transcript.webp
+          title: { zh: 把原声转成可核对的文字, en: Review the spoken words }
+          caption: { zh: 示例录音在电脑上转写。浏览器显示中文原稿和 57 个时间单元，可导出文本后校订。, en: A sample recording transcribed on the PC. The browser shows the Chinese transcript and 57 alignment units with a text export. }
+          alt: { zh: VideoLingo 浏览器工作区中的中文转写、识别语言、时间单元及三个导出按钮。, en: 'Chinese transcript in the browser workspace with detected language, alignment count and three export controls.' }
+        - id: subtitle-review
+          kind: poster
+          target_carrier: desktop
+          is_fictional_sample: true
+          default: assets/storefront/subtitle-review-en.webp
+          locales: { zh: assets/storefront/subtitle-review-zh.webp }
+          title: { zh: 对照原文校订字幕, en: Proofread subtitle pairs }
+          caption: { zh: 打开已有字幕项目，把原文和译文放在一起检查，修订稿与模型原稿分别保留。, en: Open a subtitled project to check the original and translated cues side by side and save edits separately from the model draft. }
+          alt: { zh: 桌面端并排显示原文和译文的字幕校订工作区。, en: Desktop proofreading workspace with source subtitles and translated cues side by side. }
 local_development:
   mobile:
     command: pnpm run dev:android

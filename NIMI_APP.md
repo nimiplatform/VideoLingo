@@ -1,35 +1,19 @@
 # VideoLingo
 
-VideoLingo 帮你为视频转写、翻译并生成字幕，校对双语字幕、制作配音，也能批量处理媒体任务。生成内容仍需要你检查，尤其是专有名词、字幕时间与配音效果。
+Transcribe a recording with timing information, proofread bilingual subtitles, or dub a video. The browser and Windows desktop app work on the same projects stored on your PC.
 
-## 开始处理视频
+## Make your first transcript
 
-1. 从 Nimi Home 打开 PC 上的 VideoLingo，并保持 Nimi 运行。当前发行版适用于 Windows x64 电脑。
-2. 导入媒体，在应用内配置本次任务需要的转写、语言分析、翻译、人声分离与语音合成等 Nimi 能力。
-3. 运行所需阶段，检查识别与翻译结果。新版双语字幕按实际渲染宽度自动断行（默认单行目标宽度 80%、译文倍率 1.0；已有项目保留原保存设置，不会自动使旧翻译失效）。人工校对并保存字幕后，可重新生成烧录字幕视频或继续配音。
-4. 预览最终媒体，确认字幕时间、行宽、声音与画面，再保存或导出。
+1. Open Nimi Home and VideoLingo on your PC. From a browser or Android device, sign in with the same Nimi account and connect to this computer through Nimi’s encrypted app tunnel.
+2. In Model settings, select and save a transcription model, or apply the models already selected on your PC. Import your video or audio, open the step-by-step controls, and select Start transcription.
+3. Review the words and detected language. Select `transcript.txt` to save the text, or export a worksheet to inspect the timing. Check proper names, similar-sounding words and sentence breaks.
 
-批量任务与单个任务都以界面中的实际完成状态为准。失败或中断时，先查看出错阶段及已保留的结果，再明确决定是否重试。
+| Task | What you need | What you get |
+| --- | --- | --- |
+| Transcribe speech | A working speech transcription model | Transcript, detected language and timing data |
+| Translate and subtitle | Language analysis for the source language, plus a text generation model | Bilingual cues for review, SRT files or a subtitled video |
+| Dub a video | Vocal separation and speech synthesis. Reference voices also require a compatible voice creation model and a recording you have permission to use. | A dubbed audio track and a mixed video |
 
-## 使用条件与数据
+If language analysis is unavailable, you can still transcribe and export text or proofread a project that already has subtitles. Media and projects stay on the PC. Browser exports save on the device you are using. A cloud model receives the audio or text required for its task and may incur charges.
 
-不同模型对语言、声音与时间对齐的支持不同；模型可选不代表所有参数或语言组合都可用（例如语言分析模型需与源语言匹配，参考音色创建需与语音合成模型配套）。声音参考和输入媒体应来自你有权使用的材料。
-
-AI 请求遵循 Nimi 中选择的本地或云端资源。选择云端服务时，当次任务所需的文本、音频或其他输入会发送给所选服务商，并可能产生相应服务费用。项目、批次与媒体结果保存在你的 PC 上。
-
-如需帮助，请向 App 提供者反馈输入格式、出错阶段与错误提示；分享日志和素材前请移除私人信息。
-
-## Web 与移动配套状态
-
-托管 Web 入口（`https://videolingo.nimi.xyz`）和 Android 配套端目前**尚未公开发布**。VideoLingo **0.2.0** 先行在 Windows PC 端提供 `videolingo.workspace.v1` 工作区集成能力；待后续托管 Web 公开发布并完成准入，或使用本地开发测试入口连接时，需要满足以下条件：
-
-- **PC 版本要求**：电脑端必须安装并运行 **VideoLingo 0.2.0 或更新版本**，并保持 Nimi 运行。早期的 0.1.9 及更早 PC 版本未提供远程工作区能力，无法供 Web 连接。
-- **同账号与权限确认**：使用同一 Nimi 账号登录 Web 并连接主 Runtime。首次来源需要在电脑端 Nimi Home 确认，并在“集成”中允许访问 VideoLingo PC 工作区（`videolingo.workspace.v1`）。读取权限显示原项目和结果；编辑权限可修改原项目、创建批次及使用 PC 已选的 AI 资源。
-- **数据与执行归属**：视频处理、AI 推理、项目、批次与原始产物始终保留在 PC。Web 端读取和编辑同一个 PC 工作区中的原项目，单个源文件上限仍为 4 GiB；不要删除 PC 数据目录来修复连接。断线或刷新重连后先读回已有项目及阶段结果，再决定是否继续，不会自动重做长任务。AI 模型与资源仍在 PC App 中配置。
-
-## 导出与已知限制
-
-- 在 Web 端，字幕（`.srt` / `ZIP`）、转写文本和表格通过浏览器标准下载保存到当前设备；大体积音视频成片优先通过浏览器的流式“保存文件”对话框直接写入磁盘，若当前浏览器不支持流式保存大文件，请在支持该能力的桌面浏览器或直接在 PC App 导出。
-- 字幕和批次的未保存输入只是当前界面的草稿，只有保存到 PC 的内容才是正式项目记录。
-- Android 配套端目前仍仅限本地测试入口，尚未公开发行；使用系统选文件时若暂时断开连接，恢复原 PC 连接后需明确点击“继续上传”。
-- 原视频已内嵌的硬字幕不会被自动擦除，新烧录字幕会叠加显示；跨网络大文件（4 GiB 级）传输与移动真机完整配音流程仍以实际环境为准。
+After a disconnection, keep VideoLingo open on the PC and use the connection control to reconnect. Signing out clears unsaved input from the current view. Saved projects remain available when you return. For help, send the failed stage and its message to [VideoLingo support](https://github.com/nimiplatform/VideoLingo/issues). Remove private material before sharing.
