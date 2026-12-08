@@ -7,6 +7,7 @@ import type { VideoLingoProject } from '../src-electron/project-types.ts';
 const id = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
 function fixture(kind: 'transcribe' | 'separate', reason: string, channels = 2) {
   const capabilityContract = kind === 'transcribe' ? 'audio.transcribe' : 'audio.separate';
+  const expectedSlotId = kind === 'transcribe' ? 'transcribe' : 'separate';
   const resource = { oneofKind: 'local', local: { loadoutRef: 'selection' } };
   const intent = { capabilityContract, route: { oneofKind: 'local', local: {} } };
   const selectionKey = JSON.stringify({ intent, resource });
@@ -21,10 +22,17 @@ function fixture(kind: 'transcribe' | 'separate', reason: string, channels = 2) 
   const app = new Projects({ storage: {
     readJson: async () => ({ value: structuredClone(project) }), writeJson: async (_: string, value: VideoLingoProject) => { project = structuredClone(value); },
     assets: { read: async () => ({ body: (async function* () { yield new Uint8Array([1]); })() }) },
-  } as never, aiConfig: { get: async () => ({ config: { capabilities: [intent] }, effectiveSelections: [{ capabilityContract, state: 'ready', resource }] }) } as never,
+  } as never, aiConfig: { get: async (query?: { slotId?: string }) => {
+    assert.equal(query?.slotId, expectedSlotId);
+    return { config: { capabilities: [intent] }, effectiveSelections: [{ capabilityContract, state: 'ready', resource }] };
+  } } as never,
     ai: { text: {} as never, artifacts: {
       upload: async (input: unknown) => {
         uploads++;
+        if (kind === 'transcribe') {
+          assert.deepEqual(input, { mimeType: 'audio/wav', bytes: Buffer.from([1]) });
+          return { artifactId: 'owned-transcribe-input', mimeType: 'audio/wav', sizeBytes: 1 };
+        }
         assert.deepEqual(input, uploads === 1
           ? { mimeType: 'audio/wav', source: { kind: 'app-asset', relativePath: 'chunk1' }, audioPreparation: { profile: 'canonical-pcm-v1' } }
           : { mimeType: 'audio/wav', source: { kind: 'artifact', artifactId: 'owned-separation-input' },
@@ -34,8 +42,25 @@ function fixture(kind: 'transcribe' | 'separate', reason: string, channels = 2) 
       },
     } as never, scenarioJobs: {
       get: async () => { gets++; throw createNimiError({ message: reason, reasonCode: reason, retryable: false }); },
-      submit: async (spec: unknown) => {
-        if (kind === 'separate') assert.deepEqual(spec, { type: 'audio-separate', mimeType: 'audio/wav', sourceAudio: { artifactId: channels === 1 ? 'stereo-input' : 'owned-separation-input' } });
+      submit: async (spec: unknown, submitOptions?: unknown) => {
+        assert.deepEqual(submitOptions, { selection: { slotId: expectedSlotId } });
+        if (kind === 'separate') {
+          assert.deepEqual(spec, {
+            type: 'audio-separate',
+            mimeType: 'audio/wav',
+            inputs: [{ role: 'source', mediaKind: 'audio', ref: { artifactId: channels === 1 ? 'stereo-input' : 'owned-separation-input' } }],
+          });
+        } else {
+          assert.deepEqual(spec, {
+            type: 'speech-transcribe',
+            mimeType: 'audio/wav',
+            language: 'en',
+            timestamps: true,
+            prompt: '',
+            responseFormat: '',
+            inputs: [{ role: 'source', mediaKind: 'audio', ref: { artifactId: 'owned-transcribe-input' } }],
+          });
+        }
         submissions++; throw createNimiError({ message: 'Submission deliberately refused', reasonCode: 'APP_AUTHORIZATION_DENIED', retryable: false });
       },
     } as never } }, process.cwd());

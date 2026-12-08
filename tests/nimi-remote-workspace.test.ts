@@ -1,124 +1,362 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdtemp,rmdir} from 'node:fs/promises';
-import {tmpdir} from 'node:os';
-import {join} from 'node:path';
-import {createHash} from 'node:crypto';
-import {RemoteVideoLingoWorkspace,MAX_SOURCE_BYTES} from '../src-electron/remote-workspace.ts';
-import {remoteVideoLingoSession} from '../src-web/remote-session.ts';
+import http from 'node:http';
+import { createHash } from 'node:crypto';
+import {
+  createVideoLingoTunnelServer,
+  MAX_SOURCE_BYTES,
+  uploadLimit,
+} from '../src-electron/tunnel-server.ts';
+import { exportTunnelMedia } from '../src-web/tunnel-platform.ts';
 
-const PROJECT='aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',UPLOAD='bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
-async function fixture(){
-  const root=await mkdtemp(join(tmpdir(),'videolingo-remote-test-')),files=new Map<string,Buffer>();
-  const project={id:PROJECT,source:{assetPath:`projects/${PROJECT}/input/original.mp4`},outputPaths:[] as string[],downloadInput:{cookiesAssetPath:`projects/${PROJECT}/download-cookies/${UPLOAD}.txt`}};
-  let saved:unknown;
-  const stat=(relativePath:string)=>{const bytes=files.get(relativePath);if(!bytes)throw new Error('Missing asset');return {relativePath,sizeBytes:bytes.length,sha256:createHash('sha256').update(bytes).digest('hex'),mediaType:'application/octet-stream'};};
-  const services={integration:{registerProvider:async()=>{},pollProvider:()=>new Promise(()=>{})},aiConfig:{get:async()=>({revision:7})},storage:{assets:{
-    write:async(input:{relativePath:string;body:AsyncIterable<Uint8Array>})=>{if(files.has(input.relativePath))throw new Error('Asset exists');const chunks:Buffer[]=[];for await(const bytes of input.body)chunks.push(Buffer.from(bytes));files.set(input.relativePath,Buffer.concat(chunks));return stat(input.relativePath);},
-    remove:async(relativePath:string)=>{files.delete(relativePath);return {removed:true};},
-    read:async({relativePath,offset,length}:{relativePath:string;offset:number;length:number})=>({asset:stat(relativePath),range:{offset,length,totalSize:files.get(relativePath)!.length},body:(async function*(){yield files.get(relativePath)!.subarray(offset,offset+length);})()}),
-  }}};
-  const projects={get:async()=>project,list:async()=>[project],exportInfo:async(_id:string,relativePath:string)=>stat(relativePath),saveSubtitles:async(_id:string,value:unknown)=>{saved=value;return {saved:true};}};
-  const provider=new RemoteVideoLingoWorkspace(services as never,projects as never,{} as never,root);
-  await new Promise(resolve=>setTimeout(resolve,5));
-  return {provider,project,files,saved:()=>saved,close:async()=>{await provider.close();await rmdir(root);}};
-}
-async function upload(provider:RemoteVideoLingoWorkspace,body:Buffer,relativePath=''){
-  const {id}=await provider.dispatch('caller-a','upload',{action:relativePath?'begin':'begin-json',size:body.length,...relativePath?{relativePath,mediaType:'application/octet-stream'}:{}}) as {id:string};
-  for(let offset=0;offset<body.length;offset+=65536)await provider.dispatch('caller-a','upload',{action:'append',id,offset,data:body.subarray(offset,offset+65536).toString('base64')});
-  await provider.dispatch('caller-a','upload',{action:'finish',id});
-  for(let count=0;count<100;count++){const result=await provider.dispatch('caller-a','upload',{action:'read',id}) as {state:string;error?:string};if(result.state==='completed')return id;if(result.state==='failed')throw new Error(result.error);await new Promise(resolve=>setTimeout(resolve,5));}throw new Error('Upload did not complete');
-}
+const PROJECT = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+const UPLOAD = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
 
-test('retains the exact four-GiB input boundary without allocating or pretending to transfer that amount',async()=>{
-  const f=await fixture();try{
-    const path=`projects/${PROJECT}/input/${UPLOAD}.mp4`;
-    const {id}=await f.provider.dispatch('caller-a','upload',{action:'begin',relativePath:path,size:MAX_SOURCE_BYTES}) as {id:string};
-    assert.equal((await f.provider.dispatch('caller-a','upload',{action:'read',id}) as {received:number}).received,0);
-    await assert.rejects(f.provider.dispatch('caller-a','upload',{action:'begin',relativePath:path,size:MAX_SOURCE_BYTES+1}));
-    await f.provider.dispatch('caller-a','upload',{action:'abort',id});assert.equal(f.files.size,0);assert.equal(f.project.source.assetPath,`projects/${PROJECT}/input/original.mp4`);
-  }finally{await f.close();}
-});
-test('streams ordered input bytes, refuses another consumer, and keeps a bound original source',async()=>{
-  const f=await fixture();try{
-    const path=`projects/${PROJECT}/input/${UPLOAD}.mp4`,body=Buffer.alloc(200000,27);
-    const {id}=await f.provider.dispatch('caller-a','upload',{action:'begin',relativePath:path,size:body.length}) as {id:string};
-    await assert.rejects(f.provider.dispatch('caller-b','upload',{action:'append',id,offset:0,data:'YQ=='}),/Unknown/);
-    await assert.rejects(f.provider.dispatch('caller-a','upload',{action:'append',id,offset:1,data:'YQ=='}),/order/);
-    await f.provider.dispatch('caller-a','upload',{action:'abort',id});
-    await upload(f.provider,body,path);assert.deepEqual(f.files.get(path),body);
-    f.project.source.assetPath=path;
-    await assert.rejects(f.provider.dispatch('caller-a','upload.remove',{relativePath:path}),/already owns/);assert.deepEqual(f.files.get(path),body);
-  }finally{await f.close();}
-});
-test('stages a large four-SRT edit once instead of truncating it to the Integration JSON limit',async()=>{
-  const f=await fixture();try{
-    const original={projectId:PROJECT,input:{translationKey:'original-translation',revision:'original-revision',display:{source:'字幕\n'.repeat(50000),translation:'translation\n'.repeat(30000)},dubbing:{source:'spoken\n'.repeat(30000),translation:'spoken translation\n'.repeat(20000)}}};
-    const body=Buffer.from(JSON.stringify(original));assert.ok(body.length>256*1024);
-    const payloadId=await upload(f.provider,body);
-    await assert.rejects(f.provider.dispatch('caller-b','projects.write',{command:'project.save-subtitles',payloadId}),/Unknown/);
-    const {id}=await f.provider.dispatch('caller-a','projects.write',{command:'project.save-subtitles',payloadId}) as {id:string};
-    for(let count=0;count<100&&!f.saved();count++)await new Promise(resolve=>setTimeout(resolve,2));
-    assert.deepEqual(f.saved(),original.input);
-    await assert.rejects(f.provider.dispatch('caller-a','projects.write',{command:'project.save-subtitles',payloadId}),/Unknown/);
-    assert.equal((await f.provider.dispatch('caller-b','result.read',{id,offset:0}) as {state:string}).state,'unknown');
-  }finally{await f.close();}
-});
-test('exposes only visible project media, never cookie contents or another caller’s range reference',async()=>{
-  const f=await fixture();try{
-    const secret=f.project.downloadInput.cookiesAssetPath;f.files.set(secret,Buffer.from('private website cookies'));
-    await assert.rejects(f.provider.dispatch('caller-a','media.open',{projectId:PROJECT,relativePath:secret}),/Cookie/);
-    const result=`projects/${PROJECT}/output/result.wav`,body=Buffer.alloc(200000,9);f.files.set(result,body);f.project.outputPaths.push(result);
-    const {id}=await f.provider.dispatch('caller-a','media.open',{projectId:PROJECT,relativePath:result}) as {id:string};
-    await assert.rejects(f.provider.dispatch('caller-b','media.read',{id,offset:0,length:100}),/Unknown/);
-    const part=await f.provider.dispatch('caller-a','media.read',{id,offset:131072,length:131072}) as {data:string;nextOffset:number};assert.deepEqual(Buffer.from(part.data,'base64'),body.subarray(131072));assert.equal(part.nextOffset,body.length);
-    await assert.rejects(f.provider.dispatch('caller-a','media.read',{id,offset:0,length:131073}),/range/);
-  }finally{await f.close();}
-});
-test('downloads bounded Web subtitles via anchor while keeping showSaveFilePicker streaming and size guards for videos',async()=>{
-  const srtBytes=Buffer.from('1\n00:00:00,000 --> 00:00:02,000\n双语字幕\nBilingual subtitle\n','utf8');
-  const srtSha=createHash('sha256').update(srtBytes).digest('hex');
-  const closed:string[]=[];
-  let clickedDownload='',pickerCalls=0,streamedBytes=0;
-  const prevWin=(globalThis as Record<string,unknown>).window,prevDoc=(globalThis as Record<string,unknown>).document;
-  try{
-    (globalThis as Record<string,unknown>).window={};
-    (globalThis as Record<string,unknown>).document={
-      createElement:()=>({href:'',download:'',rel:'',hidden:false,click(){clickedDownload=this.download;},remove(){}}),
-      body:{appendChild(){}},
+async function fixture() {
+  const files = new Map<string, Buffer>();
+  const project = {
+    id: PROJECT,
+    source: { assetPath: `projects/${PROJECT}/input/original.mp4` },
+    outputPaths: [] as string[],
+    downloadInput: { cookiesAssetPath: `projects/${PROJECT}/download-cookies/${UPLOAD}.txt` },
+  };
+  let saved: unknown;
+  const downloadCalls: Array<{ id: string; input: unknown; options: unknown }> = [];
+  const stat = (relativePath: string) => {
+    const bytes = files.get(relativePath);
+    if (!bytes) throw new Error('Missing asset');
+    return {
+      relativePath,
+      sizeBytes: bytes.length,
+      sha256: createHash('sha256').update(bytes).digest('hex'),
+      mediaType: 'application/octet-stream',
     };
-    const makeSession=(size:number,bytes:Buffer)=>remoteVideoLingoSession({
-      signal:new AbortController().signal,
-      client:{integration:{invoke:async({operation,inputJson}:{operation:string;inputJson:string})=>{
-        const input=JSON.parse(inputJson||'{}');
-        if(operation==='media.open')return {status:'completed',resultJson:JSON.stringify({id:'m1',size,sha256:srtSha,mediaType:'text/plain',name:'src_trans.srt'})};
-        if(operation==='media.read')return {status:'completed',resultJson:JSON.stringify({offset:input.offset,nextOffset:bytes.length,size,sha256:srtSha,data:bytes.toString('base64')})};
-        if(operation==='media.close'){closed.push(input.id);return {status:'completed',resultJson:'{"closed":true}'};}
-        throw new Error('Unexpected '+operation);
-      }}},
-    } as never,'target-pc');
-    const res=await makeSession(srtBytes.length,srtBytes).exportFile('web','project.export',{projectId:PROJECT,assetPath:`projects/${PROJECT}/output/src_trans.srt`});
-    assert.deepEqual(res,{canceled:false,bytes:srtBytes.length});
-    assert.equal(clickedDownload,'src_trans.srt');
-    assert.deepEqual(closed,['m1']);
+  };
+  const services = {
+    ai: {
+      voiceAssets: { list: async () => ({ assets: [] }) },
+    },
+    aiConfig: {
+      get: async () => ({ revision: 7 }),
+      listOptions: async () => ({ kind: 'preset-voices', options: [] }),
+    },
+    storage: {
+      assets: {
+        write: async (input: { relativePath: string; body: AsyncIterable<Uint8Array> }) => {
+          if (files.has(input.relativePath)) throw new Error('Asset exists');
+          const chunks: Buffer[] = [];
+          for await (const bytes of input.body) chunks.push(Buffer.from(bytes));
+          files.set(input.relativePath, Buffer.concat(chunks));
+          return stat(input.relativePath);
+        },
+        remove: async (relativePath: string) => {
+          files.delete(relativePath);
+          return { removed: true };
+        },
+        read: async ({ relativePath, offset, length }: { relativePath: string; offset: number; length: number }) => ({
+          asset: stat(relativePath),
+          range: { offset, length, totalSize: files.get(relativePath)!.length },
+          body: (async function* () {
+            yield files.get(relativePath)!.subarray(offset, offset + length);
+          })(),
+        }),
+      },
+    },
+  };
+  const projects = {
+    get: async () => project,
+    list: async () => [project],
+    exportInfo: async (_id: string, relativePath: string) => stat(relativePath),
+    saveSubtitles: async (_id: string, value: unknown) => {
+      saved = value;
+      return { saved: true };
+    },
+    downloadUrl: async (projectId: string, input: unknown, options: unknown) => {
+      downloadCalls.push({ id: projectId, input, options });
+      return project;
+    },
+  };
+  const server = await createVideoLingoTunnelServer({
+    services: services as never,
+    projects: projects as never,
+    batches: {} as never,
+  });
+  return { server, project, files, saved: () => saved, downloadCalls, close: () => server.close() };
+}
 
-    await assert.rejects(
-      makeSession(33*1024*1024,srtBytes).exportFile('web','project.export',{projectId:PROJECT,assetPath:`projects/${PROJECT}/output/output_sub.mp4`}),
-      /cannot stream large exports/
+function rawRequest(
+  baseUrl: string,
+  pathAndQuery: string,
+  options: { method?: string; headers?: Record<string, string>; body?: Buffer | string } = {},
+): Promise<{ status: number; headers: http.IncomingHttpHeaders; body: Buffer }> {
+  return new Promise((resolve, reject) => {
+    const target = new URL(pathAndQuery, baseUrl);
+    const req = http.request(
+      {
+        hostname: target.hostname,
+        port: target.port,
+        path: `${target.pathname}${target.search}`,
+        method: options.method ?? 'GET',
+        headers: options.headers,
+      },
+      (res) => {
+        const chunks: Buffer[] = [];
+        res.on('data', (chunk) => chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)));
+        res.on('end', () => resolve({ status: res.statusCode ?? 0, headers: res.headers, body: Buffer.concat(chunks) }));
+      },
     );
+    req.on('error', reject);
+    if (options.body !== undefined) req.write(options.body);
+    req.end();
+  });
+}
 
-    (globalThis as Record<string,unknown>).window={
-      showSaveFilePicker:async({suggestedName}:{suggestedName:string})=>{
-        pickerCalls++;assert.equal(suggestedName,'output_sub.mp4');
-        return {createWritable:async()=>({write:async(chunk:Uint8Array)=>{streamedBytes+=chunk.byteLength;},close:async()=>{},abort:async()=>{}})};
+test('retains the exact four-GiB input boundary and rejects oversized declared uploads without buffering', async () => {
+  const f = await fixture();
+  try {
+    const path = `projects/${PROJECT}/input/${UPLOAD}.mp4`;
+    assert.equal(uploadLimit(path), MAX_SOURCE_BYTES);
+
+    const oversized = await rawRequest(f.server.baseUrl, `/api/videolingo/assets?path=${encodeURIComponent(path)}`, {
+      method: 'PUT',
+      headers: {
+        'content-type': 'video/mp4',
+        'content-length': String(MAX_SOURCE_BYTES + 1),
+      },
+    });
+    assert.equal(oversized.status, 413);
+    assert.equal(f.files.size, 0);
+    assert.equal(f.project.source.assetPath, `projects/${PROJECT}/input/original.mp4`);
+  } finally {
+    await f.close();
+  }
+});
+
+test('streams input bytes, enforces browser header / route allowlist, and keeps a bound original source', async () => {
+  const f = await fixture();
+  try {
+    const forbiddenHeader = await rawRequest(f.server.baseUrl, '/api/videolingo/health', {
+      headers: { origin: 'https://evil.example' },
+    });
+    assert.equal(forbiddenHeader.status, 403);
+
+    const forbiddenRoute = await rawRequest(f.server.baseUrl, '/api/internal/secret');
+    assert.equal(forbiddenRoute.status, 403);
+
+    const path = `projects/${PROJECT}/input/${UPLOAD}.mp4`;
+    const body = Buffer.alloc(200_000, 27);
+    const uploaded = await rawRequest(f.server.baseUrl, `/api/videolingo/assets?path=${encodeURIComponent(path)}`, {
+      method: 'PUT',
+      headers: { 'content-type': 'video/mp4', 'content-length': String(body.length) },
+      body,
+    });
+    assert.equal(uploaded.status, 200);
+    assert.deepEqual(f.files.get(path), body);
+
+    f.project.source.assetPath = path;
+    const removedBound = await rawRequest(f.server.baseUrl, `/api/videolingo/assets?path=${encodeURIComponent(path)}`, {
+      method: 'DELETE',
+    });
+    assert.equal(removedBound.status, 409);
+    assert.match(removedBound.body.toString('utf8'), /already owns/);
+    assert.deepEqual(f.files.get(path), body);
+  } finally {
+    await f.close();
+  }
+});
+
+test('accepts a large four-SRT edit over tunnel commands without truncating to 256 KiB', async () => {
+  const f = await fixture();
+  try {
+    const original = {
+      projectId: PROJECT,
+      input: {
+        translationKey: 'original-translation',
+        revision: 'original-revision',
+        display: { source: '字幕\n'.repeat(50_000), translation: 'translation\n'.repeat(30_000) },
+        dubbing: { source: 'spoken\n'.repeat(30_000), translation: 'spoken translation\n'.repeat(20_000) },
       },
     };
-    const vidRes=await makeSession(srtBytes.length,srtBytes).exportFile('web','project.export',{projectId:PROJECT,assetPath:`projects/${PROJECT}/output/output_sub.mp4`});
-    assert.deepEqual(vidRes,{canceled:false,bytes:srtBytes.length});
-    assert.equal(pickerCalls,1);
-    assert.equal(streamedBytes,srtBytes.length);
-  }finally{
-    if(prevWin===undefined)delete (globalThis as Record<string,unknown>).window;else (globalThis as Record<string,unknown>).window=prevWin;
-    if(prevDoc===undefined)delete (globalThis as Record<string,unknown>).document;else (globalThis as Record<string,unknown>).document=prevDoc;
+    const body = Buffer.from(JSON.stringify(original), 'utf8');
+    assert.ok(body.length > 256 * 1024);
+
+    const response = await rawRequest(f.server.baseUrl, '/api/videolingo/commands/project.save-subtitles', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'content-length': String(body.length) },
+      body,
+    });
+    assert.equal(response.status, 200);
+    assert.deepEqual(f.saved(), original.input);
+  } finally {
+    await f.close();
+  }
+});
+
+test('exposes only visible project media with Range streaming, never cookie contents', async () => {
+  const f = await fixture();
+  try {
+    const secret = f.project.downloadInput.cookiesAssetPath;
+    f.files.set(secret, Buffer.from('private website cookies'));
+    const denied = await rawRequest(f.server.baseUrl, '/api/videolingo/media/open', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ projectId: PROJECT, relativePath: secret }),
+    });
+    assert.equal(denied.status, 403);
+    assert.match(denied.body.toString('utf8'), /Cookie/);
+
+    const result = `projects/${PROJECT}/output/result.wav`;
+    const body = Buffer.alloc(200_000, 9);
+    f.files.set(result, body);
+    f.project.outputPaths.push(result);
+
+    const opened = await rawRequest(f.server.baseUrl, '/api/videolingo/media/open', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ projectId: PROJECT, relativePath: result }),
+    });
+    assert.equal(opened.status, 200);
+    const { id } = JSON.parse(opened.body.toString('utf8')) as { id: string };
+
+    const partial = await rawRequest(f.server.baseUrl, `/api/videolingo/media/${encodeURIComponent(id)}`, {
+      method: 'GET',
+      headers: { range: 'bytes=131072-199999' },
+    });
+    assert.equal(partial.status, 206);
+    assert.equal(partial.headers['content-range'], `bytes 131072-199999/${body.length}`);
+    assert.deepEqual(partial.body, body.subarray(131_072));
+
+    const invalidRange = await rawRequest(f.server.baseUrl, `/api/videolingo/media/${encodeURIComponent(id)}`, {
+      method: 'GET',
+      headers: { range: `bytes=${body.length + 5}-` },
+    });
+    assert.equal(invalidRange.status, 416);
+
+    const closed = await rawRequest(f.server.baseUrl, `/api/videolingo/media/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    });
+    assert.equal(closed.status, 200);
+
+    const afterClose = await rawRequest(f.server.baseUrl, `/api/videolingo/media/${encodeURIComponent(id)}`);
+    assert.equal(afterClose.status, 404);
+  } finally {
+    await f.close();
+  }
+});
+
+test('downloads bounded Web subtitles via anchor while keeping showSaveFilePicker streaming and size guards for videos', async () => {
+  const srtBytes = Buffer.from('1\n00:00:00,000 --> 00:00:02,000\n双语字幕\nBilingual subtitle\n', 'utf8');
+  const srtSha = createHash('sha256').update(srtBytes).digest('hex');
+  const closed: string[] = [];
+  let clickedDownload = '';
+  let pickerCalls = 0;
+  let streamedBytes = 0;
+  const prevWin = (globalThis as Record<string, unknown>).window;
+  const prevDoc = (globalThis as Record<string, unknown>).document;
+  try {
+    (globalThis as Record<string, unknown>).window = {};
+    (globalThis as Record<string, unknown>).document = {
+      createElement: () => ({
+        href: '',
+        download: '',
+        rel: '',
+        hidden: false,
+        click() {
+          clickedDownload = this.download;
+        },
+        remove() {},
+      }),
+      body: { appendChild() {} },
+    };
+
+    const makeFetch = (size: number, bytes: Buffer) => async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = (init?.method ?? 'GET').toUpperCase();
+      if (url === '/api/videolingo/media/open' && method === 'POST') {
+        return new Response(
+          JSON.stringify({ id: 'm1', size, sha256: srtSha, mediaType: 'text/plain', name: 'src_trans.srt' }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      }
+      if (url === '/api/videolingo/media/m1' && method === 'GET') {
+        return new Response(new Uint8Array(bytes), { status: 200, headers: { 'content-type': 'text/plain' } });
+      }
+      if (url === '/api/videolingo/media/m1' && method === 'DELETE') {
+        closed.push('m1');
+        return new Response(JSON.stringify({ closed: true }), { status: 200 });
+      }
+      throw new Error(`Unexpected ${method} ${url}`);
+    };
+
+    const res = await exportTunnelMedia({
+      kind: 'web',
+      name: 'project.export',
+      payload: { projectId: PROJECT, assetPath: `projects/${PROJECT}/output/src_trans.srt` },
+      signal: new AbortController().signal,
+      fetchImpl: makeFetch(srtBytes.length, srtBytes),
+    });
+    assert.deepEqual(res, { canceled: false, bytes: srtBytes.length });
+    assert.equal(clickedDownload, 'src_trans.srt');
+    assert.deepEqual(closed, ['m1']);
+
+    await assert.rejects(
+      exportTunnelMedia({
+        kind: 'web',
+        name: 'project.export',
+        payload: { projectId: PROJECT, assetPath: `projects/${PROJECT}/output/output_sub.mp4` },
+        signal: new AbortController().signal,
+        fetchImpl: makeFetch(33 * 1024 * 1024, srtBytes),
+      }),
+      /cannot stream large exports/,
+    );
+
+    (globalThis as Record<string, unknown>).window = {
+      showSaveFilePicker: async ({ suggestedName }: { suggestedName: string }) => {
+        pickerCalls++;
+        assert.equal(suggestedName, 'output_sub.mp4');
+        return {
+          createWritable: async () => ({
+            write: async (chunk: Uint8Array) => {
+              streamedBytes += chunk.byteLength;
+            },
+            close: async () => {},
+            abort: async () => {},
+          }),
+        };
+      },
+    };
+    const vidRes = await exportTunnelMedia({
+      kind: 'web',
+      name: 'project.export',
+      payload: { projectId: PROJECT, assetPath: `projects/${PROJECT}/output/output_sub.mp4` },
+      signal: new AbortController().signal,
+      fetchImpl: makeFetch(srtBytes.length, srtBytes),
+    });
+    assert.deepEqual(vidRes, { canceled: false, bytes: srtBytes.length });
+    assert.equal(pickerCalls, 1);
+    assert.equal(streamedBytes, srtBytes.length);
+  } finally {
+    if (prevWin === undefined) delete (globalThis as Record<string, unknown>).window;
+    else (globalThis as Record<string, unknown>).window = prevWin;
+    if (prevDoc === undefined) delete (globalThis as Record<string, unknown>).document;
+    else (globalThis as Record<string, unknown>).document = prevDoc;
+  }
+});
+
+test('rejects project.download-url over the remote tunnel (PC desktop local only)', async () => {
+  const f = await fixture();
+  try {
+    const blocked = await rawRequest(f.server.baseUrl, '/api/videolingo/commands/project.download-url', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        projectId: PROJECT,
+        input: { url: 'https://example.com/clip.mp4', resolution: '1080' },
+      }),
+    });
+    assert.equal(blocked.status, 403);
+    assert.equal(f.downloadCalls.length, 0);
+  } finally {
+    await f.close();
   }
 });

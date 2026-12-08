@@ -10,7 +10,7 @@ for (const reason of ['NOT_FOUND', 'AI_MEDIA_JOB_NOT_FOUND', 'ai-media-job-not-f
     const key = createHash('sha256').update(JSON.stringify(spec)).digest('hex');
     const jobs = { [key]: 'expired-job' };
     let submitted = 0, invalidated = 0;
-    const model = new ModelOperations({ storage: {} as never, ai: { text: {} as never, scenarioJobs: {
+    const model = new ModelOperations({ storage: {} as never, ai: { text: {} as never, artifacts: {} as never, scenarioJobs: {
       get: async () => { throw createNimiError({ message: reason, reasonCode: reason, retryable: false }); },
       submit: async () => { submitted++; throw createNimiError({ message: 'New submission denied', reasonCode: 'APP_AUTHORIZATION_DENIED', retryable: false }); },
     } as never } }, { workspace: '.', assetPrefix: '', signal: new AbortController().signal, guard: () => {}, onVoice: async () => {}, onJob: async () => {},

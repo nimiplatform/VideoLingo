@@ -5,7 +5,7 @@ import { extractNimiErrorFields } from '@nimiplatform/sdk/types';
 
 test('the current failed text stream is captured once without replay or request parameter changes', async () => {
   let calls = 0, canceled = 0; let captured: Record<string, unknown> | undefined; let sent: unknown;
-  const model = new ModelOperations({ storage: {} as never, ai: { scenarioJobs: {} as never, text: {
+  const model = new ModelOperations({ storage: {} as never, ai: { artifacts: {} as never, scenarioJobs: {} as never, text: {
     streamTurn: async (input: unknown) => {
       calls++; sent = input;
       return { cancel: async () => { canceled++; }, async *[Symbol.asyncIterator]() {
