@@ -3,27 +3,29 @@ import {
   ensureNimiShellMounted,
   installNimiShellPreload,
   type NimiRemoteAppConfig,
-  type NimiShellBootstrap,
 } from '@nimiplatform/app-shell/mobile';
 import { mountRemoteVideoLingo } from '../src-web/remote-shell.js';
 
 declare const __NIMI_APP_MOBILE_CONFIG__: Omit<NimiRemoteAppConfig, 'fetch' | 'credentialMode'>;
-declare const __VIDEOLINGO_MOBILE_BOOTSTRAP__: NimiShellBootstrap;
 
-if (typeof document !== 'undefined' && !document.getElementById('nimi-shell-bootstrap')) {
+if (
+  typeof document !== 'undefined' &&
+  !document.getElementById('nimi-shell-bootstrap') &&
+  typeof __NIMI_APP_SHELL_BOOTSTRAP__ !== 'undefined'
+) {
   const script = document.createElement('script');
   script.type = 'application/json';
   script.id = 'nimi-shell-bootstrap';
-  script.textContent = JSON.stringify(__VIDEOLINGO_MOBILE_BOOTSTRAP__);
+  script.textContent = JSON.stringify(__NIMI_APP_SHELL_BOOTSTRAP__);
   document.head.appendChild(script);
 }
 
-const preload = installNimiShellPreload(window, { bootstrap: __VIDEOLINGO_MOBILE_BOOTSTRAP__ });
+const preload = installNimiShellPreload(window, { bootstrap: __NIMI_APP_SHELL_BOOTSTRAP__ });
 const shell = ensureNimiShellMounted(document);
 const session = createMobileNimiAppSession({
   ...__NIMI_APP_MOBILE_CONFIG__,
   enableTunnel: true,
-  remoteAccess: __VIDEOLINGO_MOBILE_BOOTSTRAP__.remoteAccess,
+  remoteAccess: __NIMI_APP_SHELL_BOOTSTRAP__?.remoteAccess,
 });
 shell?.attachSession(session, { autoStart: true });
 
