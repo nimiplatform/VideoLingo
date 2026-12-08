@@ -3,6 +3,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { createReadStream, createWriteStream } from 'node:fs';
 import { copyFile, mkdir, mkdtemp, readFile, realpath, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
+import net from 'node:net';
 import path from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { Readable } from 'node:stream';
@@ -13,6 +14,7 @@ import { ModelOperations } from './model-operations.js';
 import { extractNimiErrorFields } from '@nimiplatform/sdk/types';
 import { isMissingJob, retainedJob } from './job-recovery.js';
 import { currentSubtitleRevision, subtitleFiles, subtitleKey, subtitleIssues, subtitleOutputs, SUBTITLE_FILES, SUBTITLE_LIMIT, type SubtitleReview, type SubtitleSaveInput } from './subtitles.js';
+import { slotIdForCapability } from './ai-slots.js';
 import { businessSettings, DEFAULT_BUSINESS_SETTINGS, LEGACY_DEFAULT_BUSINESS_SETTINGS, pythonBusinessSettings, translationSettings, validateBusinessSettings, type BusinessSettings } from './business-settings.js';
 
 type Services = { storage: NimiLocalAppClient['storage']; aiConfig: Pick<NimiLocalAppClient['aiConfig'], 'get'>; ai: Pick<NimiLocalAppAIConsumptionClient, 'scenarioJobs' | 'text' | 'artifacts'> };
@@ -35,10 +37,101 @@ function missing(error: unknown): boolean {
   return reason === 'APP_STORAGE_ENTRY_NOT_FOUND' || reason.endsWith('_STORAGE_JSON_NOT_FOUND') || reason.endsWith('_STORAGE_ENTRY_NOT_FOUND') || reason === 'NOT_FOUND';
 }
 
+function isPublicIpv4Parts(a: number, b: number, c: number, d: number): boolean {
+  if ([a, b, c, d].some((part) => !Number.isInteger(part) || part < 0 || part > 255)) return false;
+  if (a === 0 || a === 10 || a === 127 || a >= 224) return false;
+  if (a === 100 && b >= 64 && b <= 127) return false; // CGNAT 100.64.0.0/10
+  if (a === 169 && b === 254) return false; // Link-local & cloud metadata 169.254.0.0/16
+  if (a === 172 && b >= 16 && b <= 31) return false; // RFC1918
+  if (a === 192 && b === 168) return false; // RFC1918
+  if (a === 192 && b === 0 && (c === 0 || c === 2)) return false;
+  if (a === 198 && (b === 18 || b === 19)) return false; // Benchmark 198.18.0.0/15
+  if (a === 198 && b === 51 && c === 100) return false;
+  if (a === 203 && b === 0 && c === 113) return false;
+  return true;
+}
+
+function parseIpv6Groups(address: string): number[] | null {
+  const lower = address.toLowerCase();
+  if (lower.includes('%')) return null;
+  let normalized = lower;
+  const lastColon = normalized.lastIndexOf(':');
+  if (lastColon >= 0 && normalized.slice(lastColon + 1).includes('.')) {
+    const ipv4Text = normalized.slice(lastColon + 1);
+    const parts = ipv4Text.split('.').map(Number);
+    if (parts.length !== 4 || parts.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) return null;
+    const hi = ((parts[0]! << 8) | parts[1]!).toString(16);
+    const lo = ((parts[2]! << 8) | parts[3]!).toString(16);
+    normalized = `${normalized.slice(0, lastColon + 1)}${hi}:${lo}`;
+  }
+  const halves = normalized.split('::');
+  if (halves.length > 2) return null;
+  const left = halves[0] ? halves[0].split(':') : [];
+  const right = halves.length === 2 && halves[1] ? halves[1].split(':') : [];
+  const missing = 8 - (left.length + right.length);
+  if (halves.length === 1 ? missing !== 0 : missing < 1) return null;
+  const raw = [...left, ...Array(missing).fill('0'), ...right];
+  if (raw.length !== 8) return null;
+  const groups: number[] = [];
+  for (const part of raw) {
+    if (!/^[0-9a-f]{1,4}$/u.test(part)) return null;
+    groups.push(Number.parseInt(part, 16));
+  }
+  return groups;
+}
+
+function isPublicIpv6(address: string): boolean {
+  const g = parseIpv6Groups(address);
+  if (!g) return false;
+  // IPv4-mapped ::ffff:0:0/96
+  if (g[0] === 0 && g[1] === 0 && g[2] === 0 && g[3] === 0 && g[4] === 0 && g[5] === 0xffff) {
+    return isPublicIpv4Parts(g[6]! >> 8, g[6]! & 0xff, g[7]! >> 8, g[7]! & 0xff);
+  }
+  // Only global unicast 2000::/3 is publicly routable (rejects ::, ::1, ULA fc00::/7, link-local fe80::/10, multicast ff00::/8, NAT64 64:ff9b::/96, etc.)
+  if ((g[0]! & 0xe000) !== 0x2000) return false;
+  // Reject 6to4 (2002::/16), Teredo (2001::/32), documentation (2001:db8::/32), benchmarking (2001:2::/48), ORCHID (2001:10::/28, 2001:20::/28)
+  if (g[0] === 0x2002) return false;
+  if (g[0] === 0x2001 && (g[1] === 0x0000 || g[1] === 0x0002 || g[1] === 0x0db8 || (g[1]! & 0xfff0) === 0x0010 || (g[1]! & 0xfff0) === 0x0020)) return false;
+  return true;
+}
+
+export function assertSafeDownloadUrl(rawUrl: string): URL {
+  if (typeof rawUrl !== 'string' || !rawUrl || rawUrl !== rawUrl.trim() || /[\u0000-\u001f\s]/u.test(rawUrl)) {
+    throw new Error('Use an HTTP or HTTPS media URL');
+  }
+  let url: URL;
+  try {
+    url = new URL(rawUrl);
+  } catch {
+    throw new Error('Use an HTTP or HTTPS media URL');
+  }
+  if (!['https:', 'http:'].includes(url.protocol) || !url.hostname) {
+    throw new Error('Use an HTTP or HTTPS media URL');
+  }
+  const host = url.hostname.replace(/^\[|\]$/gu, '').toLowerCase();
+  const normalizedHost = host.replace(/\.+$/u, '');
+  if (!normalizedHost || normalizedHost === 'localhost' || normalizedHost.endsWith('.localhost') || host.includes('%')) {
+    throw new Error('Download URL must resolve to a public IP address');
+  }
+  const ipVersion = net.isIP(host);
+  if (ipVersion === 4) {
+    const parts = host.split('.').map(Number);
+    if (parts.length !== 4 || !isPublicIpv4Parts(parts[0]!, parts[1]!, parts[2]!, parts[3]!)) {
+      throw new Error('Download URL must resolve to a public IP address');
+    }
+  } else if (ipVersion === 6) {
+    if (!isPublicIpv6(host)) {
+      throw new Error('Download URL must resolve to a public IP address');
+    }
+  }
+  return url;
+}
+
 export class Projects {
   private epoch = 0;
   private mutation: Promise<unknown> = Promise.resolve();
   private activities = new Map<string, Activity>();
+  private draining = new Set<Promise<void>>();
   private reservations = new Map<string, string>();
   private exports = new Set<AbortController>();
   constructor(private services: Services, private appRoot: string, private packaged = false) {}
@@ -47,12 +140,29 @@ export class Projects {
     this.epoch += 1;
     for (const task of this.activities.values()) {
       task.abort.abort();
+      if (task.done) {
+        const tracked = task.done.catch(() => undefined).finally(() => { this.draining.delete(tracked); });
+        this.draining.add(tracked);
+      }
       if (task.runtimeJobId) void this.services.ai.scenarioJobs.cancel(task.runtimeJobId, 'videolingo-session-invalidated').catch(() => {});
     }
     this.activities.clear();
     this.reservations.clear();
     for (const controller of this.exports) controller.abort();
     this.exports.clear();
+  }
+
+  async shutdown(timeoutMs = 3000): Promise<void> {
+    this.invalidate();
+    const pending = [...this.draining];
+    if (pending.length === 0) return;
+    await Promise.race([
+      Promise.allSettled(pending),
+      new Promise<void>((resolve) => {
+        const timer = setTimeout(resolve, timeoutMs);
+        timer.unref();
+      }),
+    ]);
   }
 
   claim(ids: readonly string[], owner: string): void {
@@ -291,11 +401,14 @@ export class Projects {
     } finally { this.exports.delete(controller); if (workspace) await rm(workspace, { recursive: true, force: true }); }
   }
 
-  async downloadUrl(id: string, input: DownloadInput): Promise<VideoLingoProject> {
+  async downloadUrl(id: string, input: DownloadInput, options: { fromTunnel?: boolean } = {}): Promise<VideoLingoProject> {
     projectId(id); this.assertOwner(id); const epoch = this.epoch;
     if (!input || typeof input.url !== 'string' || input.url.length > 4096 || !['360', '480', '720', '1080', 'best'].includes(input.resolution)) throw new Error('Choose a URL and download resolution');
-    const url = new URL(input.url);
-    if (!['https:', 'http:'].includes(url.protocol) || !url.hostname) throw new Error('Use an HTTP or HTTPS media URL');
+    assertSafeDownloadUrl(input.url);
+    const fromTunnel = options.fromTunnel === true;
+    if (fromTunnel && input.proxy !== undefined && input.proxy !== '') {
+      throw new Error('Custom download proxies are not allowed over the remote tunnel');
+    }
     if (input.proxy !== undefined && (typeof input.proxy !== 'string' || input.proxy.length > 4096)) throw new Error('Invalid download proxy');
     if (input.cookiesAssetPath && !new RegExp(`^projects/${id}/download-cookies/[0-9a-f-]+\\.txt$`).test(input.cookiesAssetPath)) throw new Error('Choose this project’s cookie file');
     return this.serial(async () => {
@@ -304,16 +417,19 @@ export class Projects {
       const project = await this.get(id); this.assertEditable(project);
       if (project.source) throw new Error('Create an empty project for the new URL');
       const task: Activity = { epoch, runId: randomUUID(), abort: new AbortController(), pause: false };
-      project.downloadInput = input; project.state = 'downloading'; project.runId = task.runId; delete project.error;
+      const sanitizedInput: DownloadInput = fromTunnel && input.proxy !== ''
+        ? { url: input.url, resolution: input.resolution, ...(input.cookiesAssetPath ? { cookiesAssetPath: input.cookiesAssetPath } : {}) }
+        : input;
+      project.downloadInput = sanitizedInput; project.state = 'downloading'; project.runId = task.runId; delete project.error;
       this.activities.set(id, task);
       try { await this.save(project, epoch); } catch (error) { this.activities.delete(id); throw error; }
-      task.done = this.runDownload(project, task).catch(error => console.error('Download cleanup failed:', errorText(error)))
+      task.done = this.runDownload(project, task, fromTunnel).catch(error => console.error('Download cleanup failed:', errorText(error)))
         .finally(() => { if (this.activities.get(id) === task) this.activities.delete(id); });
       return project;
     });
   }
 
-  private async runDownload(project: VideoLingoProject, task: Activity): Promise<void> {
+  private async runDownload(project: VideoLingoProject, task: Activity, fromTunnel = false): Promise<void> {
     let workspace = '';
     try {
       workspace = await mkdtemp(path.join(tmpdir(), 'videolingo-download-'));
@@ -326,7 +442,7 @@ export class Projects {
         await this.readAssetToFile(input.cookiesAssetPath, cookiesPath, task.abort.signal);
       }
       const result = await runMediaWorker<{ file: string; name: string; mediaType: string }>(this.appRoot,
-        { operation: 'download-url', workspace, url: input.url, resolution: input.resolution, proxy: input.proxy, cookiesPath }, task.abort.signal, this.packaged);
+        { operation: 'download-url', workspace, url: input.url, resolution: input.resolution, proxy: input.proxy, fromTunnel, cookiesPath }, task.abort.signal, this.packaged);
       task.abort.signal.throwIfAborted();
       const assetPath = sourceAssetPath(project.id, result.name, randomUUID());
       await this.importFile(workspace, result.file, assetPath, result.mediaType, task.epoch, task.abort.signal);
@@ -718,7 +834,8 @@ export class Projects {
   }
 
   private async selectionKey(capability: string): Promise<string> {
-    const snapshot = await this.services.aiConfig.get();
+    const slotId = slotIdForCapability(capability);
+    const snapshot = await this.services.aiConfig.get({ slotId });
     const selection = snapshot.effectiveSelections.find(item => item.capabilityContract === capability);
     if (!selection || selection.state !== 'ready' || !selection.resource) {
       throw new Error(`Configure ${capability} in AI configuration first. ${selection?.reasons.join(', ') || ''}`);
@@ -1179,8 +1296,21 @@ export class Projects {
           const bytes = Buffer.concat(parts);
           this.guard(task.epoch);
           task.abort.signal.throwIfAborted();
-          job = (await this.services.ai.scenarioJobs.submit({ type: 'speech-transcribe', mimeType: 'audio/wav', language: project.languageHint,
-            timestamps: true, prompt: '', responseFormat: '', audioSource: { type: 'bytes', bytes } })).job;
+          const uploaded = await this.services.ai.artifacts.upload({ mimeType: 'audio/wav', bytes });
+          this.guard(task.epoch);
+          task.abort.signal.throwIfAborted();
+          job = (await this.services.ai.scenarioJobs.submit(
+            {
+              type: 'speech-transcribe',
+              mimeType: 'audio/wav',
+              language: project.languageHint,
+              timestamps: true,
+              prompt: '',
+              responseFormat: '',
+              inputs: [{ role: 'source', mediaKind: 'audio', ref: { artifactId: uploaded.artifactId } }],
+            },
+            { selection: { slotId: 'transcribe' } },
+          )).job;
           project.runtimeJobId = job.jobId;
         }
         task.runtimeJobId = job.jobId;
@@ -1274,8 +1404,14 @@ export class Projects {
                 channelMode: channels === 1 ? 'MONO_TO_STEREO' : 'PRESERVE' } });
             this.guard(task.epoch); task.abort.signal.throwIfAborted();
           }
-          job = (await this.services.ai.scenarioJobs.submit({ type: 'audio-separate', mimeType: 'audio/wav',
-            sourceAudio: { artifactId: input.artifactId } }).catch(error => {
+          job = (await this.services.ai.scenarioJobs.submit(
+            {
+              type: 'audio-separate',
+              mimeType: 'audio/wav',
+              inputs: [{ role: 'source', mediaKind: 'audio', ref: { artifactId: input.artifactId } }],
+            },
+            { selection: { slotId: 'separate' } },
+          ).catch(error => {
               console.error('VideoLingo separation submission failed', extractNimiErrorFields(error));
               throw new Error(`Submitting separation: ${errorText(error)}`, { cause: error });
             })).job;

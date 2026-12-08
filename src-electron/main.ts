@@ -1,5 +1,3 @@
-import { RemoteVideoLingoWorkspace } from './remote-workspace.js';
-import { randomUUID } from 'node:crypto';
 import { hostReadFailure } from './host-read-error.js';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -7,12 +5,18 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import net from 'node:net';
 import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, protocol, session, webContents } from 'electron';
 import { configureNimiElectronAppHostProfile } from '@nimiplatform/kit/shell/electron/host-profile';
+import type { NimiElectronAppBusinessServices, NimiElectronLocalAppTunnelProxy } from '@nimiplatform/kit/shell/electron/main';
 import { Projects } from './projects.js';
 import { Batches, type BatchItemInput } from './batches.js';
 import type { DubbingInput, DownloadInput, PreviewInput, TranslationInput } from './project-types.js';
 import type { SubtitleSaveInput } from './subtitles.js';
 import type { BusinessSettings } from './business-settings.js';
 import { workerEnvironment } from './media-worker.js';
+import {
+  VIDEOLINGO_TUNNEL_ROUTES,
+  createVideoLingoTunnelServer,
+  type VideoLingoTunnelServer,
+} from './tunnel-server.js';
 
 declare const __NIMI_ELECTRON_PRODUCTION__: boolean;
 try {
@@ -37,9 +41,14 @@ const appRoot = __NIMI_ELECTRON_PRODUCTION__ ? path.join(process.resourcesPath, 
 let backend: ChildProcess | undefined;
 let projects: Projects | undefined;
 let batches: Batches | undefined;
-let remoteWorkspace: RemoteVideoLingoWorkspace | undefined;
+let tunnelServer: VideoLingoTunnelServer | undefined;
+let tunnelProxy: NimiElectronLocalAppTunnelProxy | undefined;
+let closingTunnel: Promise<void> = Promise.resolve();
+let shutdownPromise: Promise<void> | undefined;
+let sessionGeneration = 0;
 let resettingRenderer = false;
 let quitting = false;
+const isShuttingDown = () => quitting || shutdownPromise !== undefined;
 app.setName('VideoLingo');
 app.setAppUserModelId('ai.nimi.apps.ai.nimi.videolingo');
 Menu.setApplicationMenu(null);
@@ -52,7 +61,9 @@ void app.whenReady().then(async () => {
   const allowedRendererUrls = [rendererUrl];
   const text = (value: unknown) => typeof value === 'string' ? value : '';
   const bridge = registerNimiElectronAppBridge({
-    appId: APP_ID, allowedRendererUrls, ipcMain,
+    appId: APP_ID,
+    allowedRendererUrls,
+    ipcMain,
     assetMediaPlatform: { protocol, webRequest: session.defaultSession.webRequest, webContents },
     appCommandHandlers: {
       'videolingo.projects.list': async () => {
@@ -110,19 +121,25 @@ void app.whenReady().then(async () => {
       'videolingo.project.pause': ({ payload }) => projects!.control(text(payload.projectId), 'pause'),
       'videolingo.project.cancel': ({ payload }) => projects!.control(text(payload.projectId), 'cancel'),
     },
-    onSessionReady: services => {
-      projects = new Projects(services, appRoot, __NIMI_ELECTRON_PRODUCTION__);
-      batches = new Batches(services.storage, projects);
-      const previous = remoteWorkspace;
-      remoteWorkspace = new RemoteVideoLingoWorkspace(services, projects, batches, path.join(app.getPath('temp'), 'videolingo-web-' + randomUUID()));
-      void previous?.close();
+    onSessionReady: (services) => {
+      const generation = sessionGeneration;
+      const nextProjects = new Projects(services, appRoot, __NIMI_ELECTRON_PRODUCTION__);
+      const nextBatches = new Batches(services.storage, nextProjects);
+      projects = nextProjects;
+      batches = nextBatches;
+      void startTunnelForActiveSession(generation, services, nextProjects, nextBatches).catch((error: unknown) => {
+        if (isShuttingDown() || generation !== sessionGeneration) return;
+        process.stderr.write(`[videolingo-tunnel] ${error instanceof Error ? error.message : String(error)}\n`);
+      });
     },
     onSessionInvalidated: () => {
       console.warn('VideoLingo protected session invalidated', new Date().toISOString());
-      batches?.invalidate(); projects?.invalidate();
-      const previous = remoteWorkspace; remoteWorkspace = undefined; void previous?.close();
+      sessionGeneration += 1;
+      void stopTunnel();
+      batches?.invalidate();
+      projects?.invalidate();
       const windows = BrowserWindow.getAllWindows();
-      if (quitting || windows.length === 0) return;
+      if (isShuttingDown() || windows.length === 0) return;
       resettingRenderer = true;
       try {
         for (const window of windows) window.destroy();
@@ -130,13 +147,126 @@ void app.whenReady().then(async () => {
       } finally { resettingRenderer = false; }
     },
   });
+
+  async function startTunnelForActiveSession(
+    generation: number,
+    services: NimiElectronAppBusinessServices,
+    currentProjects: Projects,
+    currentBatches: Batches,
+  ): Promise<void> {
+    await stopTunnel();
+
+    if (isShuttingDown() || generation !== sessionGeneration) return;
+    const server = await createVideoLingoTunnelServer({
+      services,
+      projects: currentProjects,
+      batches: currentBatches,
+      routes: VIDEOLINGO_TUNNEL_ROUTES,
+    });
+    if (isShuttingDown() || generation !== sessionGeneration) {
+      await server.close().catch(() => undefined);
+      return;
+    }
+    tunnelServer = server;
+    try {
+      const proxy = await bridge.startLocalAppTunnel({
+        baseUrl: server.baseUrl,
+        routes: VIDEOLINGO_TUNNEL_ROUTES,
+        locationPolicy: 'strip',
+        onClosed: () => {
+          if (tunnelProxy === proxy) tunnelProxy = undefined;
+          if (tunnelServer === server) {
+            tunnelServer = undefined;
+            void server.close().catch(() => undefined);
+          }
+        },
+      });
+      if (isShuttingDown() || generation !== sessionGeneration) {
+        await proxy.close().catch(() => undefined);
+        await server.close().catch(() => undefined);
+        return;
+      }
+      tunnelProxy = proxy;
+    } catch (error) {
+      if (tunnelServer === server) tunnelServer = undefined;
+      await server.close().catch(() => undefined);
+      throw error;
+    }
+  }
+
+  function stopTunnel(): Promise<void> {
+    const closingProxy = tunnelProxy;
+    tunnelProxy = undefined;
+    const closingServer = tunnelServer;
+    tunnelServer = undefined;
+    if (closingProxy || closingServer) {
+      const next = Promise.allSettled([
+        closingProxy?.close(),
+        closingServer?.close(),
+      ]).then(() => undefined);
+      closingTunnel = closingTunnel.then(() => next, () => next);
+    }
+    return closingTunnel;
+  }
+
+  async function stopBackend(): Promise<void> {
+    const child = backend;
+    backend = undefined;
+    if (!child || child.exitCode !== null) return;
+    await new Promise<void>((resolve) => {
+      const finish = () => {
+        clearTimeout(timer);
+        resolve();
+      };
+      const timer = setTimeout(finish, 3000);
+      timer.unref();
+      child.once('close', finish);
+      child.once('exit', finish);
+      try {
+        if (process.platform === 'win32' && child.pid) {
+          const stop = spawn('taskkill', ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' });
+          stop.on('error', () => {
+            try { child.kill(); } catch { /* ignore */ }
+          });
+        } else {
+          child.kill('SIGTERM');
+        }
+      } catch {
+        finish();
+      }
+    });
+  }
+
   projects = new Projects(bridge.services, appRoot, __NIMI_ELECTRON_PRODUCTION__);
   batches = new Batches(bridge.services.storage, projects);
+  app.on('before-quit', (event) => {
+    if (quitting) return;
+    event.preventDefault();
+    if (shutdownPromise) return;
+    sessionGeneration += 1;
+    shutdownPromise = (async () => {
+      try {
+        await Promise.resolve(bridge.unregister());
+      } catch {
+        // Continue tearing down local resources during quit.
+      }
+      batches?.invalidate();
+      await Promise.allSettled([
+        stopTunnel(),
+        projects?.shutdown(),
+        stopBackend(),
+      ]);
+    })().finally(() => {
+      quitting = true;
+      app.quit();
+    });
+  });
   await createMainWindow();
   async function createMainWindow() {
     const window = new BrowserWindow({
-    icon: nativeAppIconPath, width: 1180, height: 850, minWidth: 540, minHeight: 560, title: 'VideoLingo', autoHideMenuBar: true,
-      webPreferences: { preload: path.join(currentDir, 'preload.cjs'), contextIsolation: true, nodeIntegration: false, sandbox: true } });
+      icon: nativeAppIconPath, width: 1180, height: 850, minWidth: 540, minHeight: 560, title: 'VideoLingo', autoHideMenuBar: true,
+      webPreferences: { preload: path.join(currentDir, 'preload.cjs'), contextIsolation: true, nodeIntegration: false, sandbox: true },
+    });
     window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
     window.webContents.on('will-navigate', (event, url) => { if (!isAllowedElectronRendererUrl(url, allowedRendererUrls)) event.preventDefault(); });
     await window.loadURL(rendererUrl);
@@ -151,7 +281,6 @@ void app.whenReady().then(async () => {
   app.quit();
 });
 app.on('window-all-closed', () => { if (!resettingRenderer && BrowserWindow.getAllWindows().length === 0) app.quit(); });
-app.on('before-quit', () => { quitting = true; batches?.invalidate(); projects?.invalidate(); void remoteWorkspace?.close(); backend?.kill(); });
 
 function readDevelopmentRendererUrl(): string {
   const prefix = '--nimi-dev-renderer-url=';

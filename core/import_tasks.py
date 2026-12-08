@@ -1,7 +1,101 @@
 """Original URL downloads and Excel task columns; no model execution."""
+import ipaddress
+import socket
 from pathlib import Path
 from urllib.parse import urlparse
 from zipfile import ZipFile
+
+_CGNAT_NETWORK = ipaddress.ip_network('100.64.0.0/10')
+_BENCHMARK_NETWORK = ipaddress.ip_network('198.18.0.0/15')
+_IPV4_LINK_LOCAL = ipaddress.ip_network('169.254.0.0/16')
+_IPV6_ULA = ipaddress.ip_network('fc00::/7')
+_IPV6_LINK_LOCAL = ipaddress.ip_network('fe80::/10')
+_NAT64_WELL_KNOWN = ipaddress.ip_network('64:ff9b::/96')
+_NAT64_LOCAL = ipaddress.ip_network('64:ff9b:1::/48')
+
+
+def validate_public_ip(address):
+    """Reject loopback, RFC1918, link-local, CGNAT, multicast, reserved, unspecified, and mapped private IPs."""
+    if isinstance(address, str):
+        if '%' in address:
+            raise ValueError('Download URL must resolve to a public IP address')
+        ip = ipaddress.ip_address(address)
+    else:
+        ip = address
+
+    if getattr(ip, 'scope_id', None):
+        raise ValueError('Download URL must resolve to a public IP address')
+
+    if isinstance(ip, ipaddress.IPv6Address):
+        if ip.ipv4_mapped is not None:
+            validate_public_ip(ip.ipv4_mapped)
+        if ip.sixtofour is not None:
+            validate_public_ip(ip.sixtofour)
+        if ip.teredo is not None:
+            for part in ip.teredo:
+                validate_public_ip(part)
+        if ip in _IPV6_ULA or ip in _IPV6_LINK_LOCAL or ip in _NAT64_WELL_KNOWN or ip in _NAT64_LOCAL:
+            raise ValueError('Download URL must resolve to a public IP address')
+    else:
+        if ip in _CGNAT_NETWORK or ip in _BENCHMARK_NETWORK or ip in _IPV4_LINK_LOCAL:
+            raise ValueError('Download URL must resolve to a public IP address')
+
+    if (
+        not ip.is_global
+        or ip.is_private
+        or ip.is_loopback
+        or ip.is_link_local
+        or ip.is_multicast
+        or ip.is_reserved
+        or ip.is_unspecified
+    ):
+        raise ValueError('Download URL must resolve to a public IP address')
+    return ip
+
+
+def validate_public_download_url(url):
+    """Ensure URL uses http(s) and its host resolves exclusively to public routable IP addresses."""
+    if not isinstance(url, str) or not url or url != url.strip() or any(ch.isspace() or ord(ch) < 32 for ch in url):
+        raise ValueError('Use an HTTP or HTTPS media URL')
+    parsed = urlparse(url)
+    if parsed.scheme not in {'https', 'http'} or not parsed.netloc:
+        raise ValueError('Use an HTTP or HTTPS media URL')
+    try:
+        port = parsed.port
+    except ValueError as exc:
+        raise ValueError('Use an HTTP or HTTPS media URL') from exc
+    host = parsed.hostname
+    if not host:
+        raise ValueError('Use an HTTP or HTTPS media URL')
+    normalized_host = host.rstrip('.').lower()
+    if not normalized_host or normalized_host == 'localhost' or normalized_host.endswith('.localhost') or '%' in host:
+        raise ValueError('Download URL must resolve to a public IP address')
+
+    try:
+        literal_ip = ipaddress.ip_address(host)
+    except ValueError:
+        literal_ip = None
+    if literal_ip is not None:
+        validate_public_ip(literal_ip)
+        return parsed
+
+    resolved_port = port or (443 if parsed.scheme == 'https' else 80)
+    try:
+        infos = socket.getaddrinfo(host, resolved_port, type=socket.SOCK_STREAM)
+    except OSError as exc:
+        raise ValueError('Could not resolve download URL host') from exc
+    if not infos:
+        raise ValueError('Could not resolve download URL host')
+
+    resolved_any = False
+    for _family, _socktype, _proto, _canonname, sockaddr in infos:
+        if not sockaddr:
+            continue
+        validate_public_ip(sockaddr[0])
+        resolved_any = True
+    if not resolved_any:
+        raise ValueError('Could not resolve download URL host')
+    return parsed
 
 
 def zip_subtitles(request, workspace):
@@ -73,22 +167,25 @@ def read_task_sheet(request, workspace):
 
 
 def download_url(request, workspace):
-    from ruamel.yaml import YAML
-    from core._1_ytdlp import download_video_ytdlp, find_video_files
-
-    url = request['url']
-    parsed = urlparse(url)
-    if parsed.scheme not in {'https', 'http'} or not parsed.netloc:
-        raise ValueError('Use an HTTP or HTTPS media URL')
-    resolution = request['resolution']
+    url = request.get('url')
+    validate_public_download_url(url)
+    resolution = request.get('resolution')
     if resolution not in {'360', '480', '720', '1080', 'best'}:
         raise ValueError('Choose a supported download resolution')
+    proxy = request.get('proxy')
+    if request.get('fromTunnel') and proxy is not None and proxy != '':
+        raise ValueError('Custom download proxies are not allowed over the remote tunnel')
+    if proxy is not None and not isinstance(proxy, str):
+        raise ValueError('Invalid download proxy')
     cookies = request.get('cookiesPath', '')
     if cookies:
         Path(cookies).resolve(strict=True).relative_to(workspace)
+    from ruamel.yaml import YAML
+    from core._1_ytdlp import download_video_ytdlp, find_video_files
+
     youtube = {'cookies_path': cookies}
-    if request.get('proxy') is not None:
-        youtube['proxy'] = request['proxy']
+    if proxy is not None:
+        youtube['proxy'] = proxy
     with open('config.yaml', 'w', encoding='utf-8') as file:
         YAML().dump({'youtube': youtube, 'allowed_video_formats': ['mp4', 'mov', 'avi', 'mkv', 'flv', 'wmv', 'webm']}, file)
     download_video_ytdlp(url, resolution=resolution)

@@ -10,7 +10,7 @@ import type { NimiLocalAppAIConsumptionClient, NimiLocalAppClient, NimiLocalAppS
 import type { WorkerModelHandlers } from './media-worker.js';
 import { retainedJob } from './job-recovery.js';
 
-type Services = { ai: Pick<NimiLocalAppAIConsumptionClient, 'text' | 'scenarioJobs'>; storage: NimiLocalAppClient['storage'] };
+type Services = { ai: Pick<NimiLocalAppAIConsumptionClient, 'text' | 'scenarioJobs' | 'artifacts'>; storage: NimiLocalAppClient['storage'] };
 export type ModelOperationContext = {
   workspace: string; assetPrefix: string; signal: AbortSignal; guard: () => void;
   onJob: (id: string, kind: string) => Promise<void>;
@@ -70,7 +70,10 @@ export class ModelOperations {
     let result;
     try {
       // generateText still consumes its original stream. Observation issues no second request.
-      result = await createNimiLocalAppTextModel({ ...this.services.ai, text: this.context.onTextFailure ? observedText : originalText }).generateText(request);
+      result = await createNimiLocalAppTextModel(
+        { ...this.services.ai, text: this.context.onTextFailure ? observedText : originalText },
+        { slotId: 'translate' },
+      ).generateText(request);
     } catch (error) {
       if (!this.context.signal.aborted && this.context.onTextFailure) {
         try {
@@ -89,7 +92,13 @@ export class ModelOperations {
     return { text: result.text, finishReason: result.finishReason };
   }
 
-  private async job(spec: NimiLocalAppScenarioJobSpec, existingId?: string, remember?: (id: string) => Promise<void>, forget?: () => Promise<void>) {
+  private async job(
+    spec: NimiLocalAppScenarioJobSpec,
+    existingId?: string,
+    remember?: (id: string) => Promise<void>,
+    forget?: () => Promise<void>,
+    slotId?: string,
+  ) {
     const { signal, guard } = this.context;
     guard(); signal.throwIfAborted();
     const existing = await retainedJob(id => this.services.ai.scenarioJobs.get(id), existingId, async id => {
@@ -97,7 +106,8 @@ export class ModelOperations {
     });
     guard(); signal.throwIfAborted();
     let job = existing && !['failed', 'canceled', 'timeout'].includes(existing.status)
-      ? existing : (await this.services.ai.scenarioJobs.submit(spec)).job;
+      ? existing
+      : (await this.services.ai.scenarioJobs.submit(spec, slotId ? { selection: { slotId } } : undefined)).job;
     const abort = () => { void this.services.ai.scenarioJobs.cancel(job.jobId, 'videolingo-user-canceled').catch(() => {}); };
     signal.addEventListener('abort', abort, { once: true });
     try {
@@ -137,7 +147,7 @@ export class ModelOperations {
       const result = await this.job(spec, existingId, async id => { jobs[key] = id; await remember(); }, async () => {
         delete jobs[key];
         if (this.context.onMissingJob) await this.context.onMissingJob(existingId!); else await remember();
-      });
+      }, 'annotate');
       const annotation = result.job.textAnnotation;
       if (!annotation || annotation.documents.length !== spec.texts.length
         || annotation.documents.some((doc, index) => doc.text !== spec.texts[index] || doc.language !== spec.language)) {
@@ -159,8 +169,16 @@ export class ModelOperations {
     const pending = this.voicePromises.get(key);
     if (pending) return pending;
     const operation = (async () => {
-    const result = await this.cachedSpeechJob(`voice-${key}`, { type: 'voice-create', creationSource: 'reference-audio', referenceAudio: { type: 'bytes', bytes },
-      referenceAudioMime: path.extname(actual).toLowerCase() === '.mp3' ? 'audio/mpeg' : 'audio/wav', languageHints: language ? [language] : [], preferredName: 'VideoLingo reference', text });
+    const mimeType = path.extname(actual).toLowerCase() === '.mp3' ? 'audio/mpeg' : 'audio/wav';
+    const uploaded = await this.services.ai.artifacts.upload({ mimeType, bytes });
+    const result = await this.cachedSpeechJob(`voice-${key}`, {
+      type: 'voice-create',
+      creationSource: 'reference-audio',
+      inputs: [{ role: 'reference', mediaKind: 'audio', ref: { artifactId: uploaded.artifactId } }],
+      languageHints: language ? [language] : [],
+      preferredName: 'VideoLingo reference',
+      text,
+    }, 'voice');
     if (!result.asset || result.asset.status !== 'active' || !result.voiceReference || result.voiceReference.voiceAssetId !== result.asset.voiceAssetId) {
       throw new Error('Voice creation did not return its active VoiceAsset');
     }
@@ -174,13 +192,13 @@ export class ModelOperations {
     try { return await operation; } finally { this.voicePromises.delete(key); }
   }
 
-  private async cachedSpeechJob(key: string, spec: NimiLocalAppScenarioJobSpec) {
+  private async cachedSpeechJob(key: string, spec: NimiLocalAppScenarioJobSpec, slotId: string) {
     const cache = this.context.speechCache;
     const previous = cache?.jobs[key];
     return this.job(spec, previous, async id => { if (cache) cache.jobs[key] = id; await this.context.saveSpeechCache?.(); }, async () => {
       if (cache) delete cache.jobs[key];
       await this.context.onMissingJob?.(previous!); await this.context.saveSpeechCache?.();
-    });
+    }, slotId);
   }
 
   private async speech(input: Record<string, unknown>) {
@@ -207,7 +225,7 @@ export class ModelOperations {
       if ((await stat(filename)).size !== saved.range.length) throw new Error('Cached speech stream is incomplete');
       return { outputPath: filename, jobId: cached.jobId };
     }
-    const result = await this.cachedSpeechJob(`speech-${key}`, spec);
+    const result = await this.cachedSpeechJob(`speech-${key}`, spec, 'speech');
     const audio = result.job.artifacts.filter(artifact => artifact.mimeType.startsWith('audio/'));
     if (audio.length !== 1 || audio[0]!.sizeBytes <= 0) throw new Error('Speech synthesis did not return one complete audio artifact');
     const artifact = audio[0]!;
