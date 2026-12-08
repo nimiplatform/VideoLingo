@@ -19,7 +19,7 @@ const aliases: Record<string, string> = {
 
 /** Reuse the original product's language content, including its existing fallbacks. */
 export function translator(locale: string) {
-  const dictionary = dictionaries[locale] || dictionaries[locale.split('-')[0]!] || en;
+  const dictionary = dictionaries[locale === 'zh' ? 'zh-CN' : locale] || dictionaries[locale.split('-')[0]!] || en;
   const keys = new Map(Object.keys(dictionary).map(key => [key.toLowerCase(), key]));
   return (english: string, chinese?: string): string => {
     const requested = aliases[english] || english;

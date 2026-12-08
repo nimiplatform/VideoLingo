@@ -1,52 +1,297 @@
-import React,{useEffect,useRef,useState,useSyncExternalStore} from 'react';
-import {createRoot} from 'react-dom/client';
-import {NimiAppSessionProvider,NimiAppAccessGate,NimiAccountControl,useNimiAppSession,type NimiAppSession,type NimiAppScope} from '@nimiplatform/kit/auth/app';
-import {NimiThemeProvider,TooltipProvider,Popover,PopoverTrigger,PopoverContent,Button} from '@nimiplatform/kit/ui';
-import {remoteVideoLingoSession} from './remote-session.js';
-import {IdentityFiles} from './identity-files.js';
+import React, { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { createRoot } from 'react-dom/client';
+import { waitForNimiShell, type NimiAppScope, type NimiAppSessionSnapshot } from '@nimiplatform/app-shell';
+import { NimiThemeProvider, TooltipProvider, Button } from '@nimiplatform/kit/ui';
+import appIcon from '../docs/public/web-app-manifest-512x512.png';
+import { Workspace } from '../src-component/component.js';
+import { VideoLingoPlatformProvider } from '../src-component/platform.js';
+import type { FileChoiceIntent, WorkspaceDrafts, WorkspaceFiles } from '../src-component/workspace-files.js';
+import { IdentityFiles } from './identity-files.js';
+import { createTunnelVideoLingoPlatform } from './tunnel-platform.js';
 import '../src-component/styles.css';
 import './remote.css';
-declare const __VIDEOLINGO_WEB_SCOPE__:string|undefined;
-const WEB_SCOPE=typeof __VIDEOLINGO_WEB_SCOPE__==='string'?__VIDEOLINGO_WEB_SCOPE__:'/';
-function Workspace({scope,kind,locale,files,reportSave}:{scope:NimiAppScope;kind:'web'|'android';locale:'zh'|'en';files:IdentityFiles;reportSave:(message:string)=>void}){
-  const frame=useRef<HTMLIFrameElement>(null),[target,setTarget]=useState(''),[error,setError]=useState(''),[attempt,setAttempt]=useState(0);
-  const documentKey=useRef(crypto.randomUUID());
-  useEffect(()=>{const control=new AbortController(),signal=AbortSignal.any([scope.signal,control.signal]);let port:MessagePort|undefined;let remote:ReturnType<typeof remoteVideoLingoSession>|undefined;
-    let selected='';const viewKey=scope.viewKey+':'+documentKey.current+':'+attempt;
-    const receive=(event:MessageEvent)=>{if(port||event.source!==frame.current?.contentWindow||event.origin!==location.origin||event.data!=='videolingo-ready'||!remote)return;const channel=new MessageChannel();port=channel.port1;const captured=remote;
-      files.setBinding({targetRef:selected,viewKey,signal,send:value=>port?.postMessage(value)});
-      port.onmessage=event=>{if(signal.aborted)return;const message=event.data;
-        if(message.type==='draft'){files.saveDraft(selected,message.key,message.value);return;}
-        if(message.type==='file-input'){files.inputReady(message.key,message.enabled===true,viewKey);return;}
-        if(message.type==='pick-files'){try{files.choose(message.intent,selected,viewKey,message.drafts||{});}catch(error){setError(String(error));}return;}
-        if(message.type==='file-accepted'){files.acknowledged(message.id,viewKey,message.error);return;}
-        const operation=async()=>{
-          if(message.operation!=='client.export')return captured.call(message.operation,message.input);
-          reportSave(locale==='zh'?'正在保存文件到此设备…':'Saving the file to this device…');
-          try{const result=await captured.exportFile(kind,message.input.command,message.input.payload);reportSave(result.canceled?(locale==='zh'?'已取消保存，PC 原文件保留。':'File saving was canceled. The original remains on the PC.'):(locale==='zh'?'文件已保存到所选位置。':'The file was saved to the selected destination.'));return result;}
-          catch(error){reportSave(String(error));throw error;}
+
+function IdentityWorkspace({
+  kind,
+  locale,
+  identityKey,
+  identitySignal,
+  scope,
+}: {
+  kind: 'web' | 'android';
+  locale: 'zh' | 'en';
+  identityKey: string;
+  identitySignal: AbortSignal;
+  scope: NimiAppScope | null;
+}) {
+  const input = useRef<HTMLInputElement>(null);
+  const [saved, setSaved] = useState('');
+  const [mountedOnce, setMountedOnce] = useState(Boolean(scope));
+  const listeners = useRef(new Map<string, (files: File[]) => void>());
+  const activeBindingKey = useRef('');
+  const scopeSignalRef = useRef<AbortSignal | null>(scope?.signal ?? null);
+  scopeSignalRef.current = scope?.signal ?? null;
+
+  useEffect(() => {
+    if (scope) setMountedOnce(true);
+  }, [scope]);
+
+  const reportSave = useMemo(
+    () => (message: string) => {
+      if (!identitySignal.aborted) setSaved(message);
+    },
+    [identitySignal],
+  );
+
+  const files = useMemo(
+    () =>
+      new IdentityFiles(identitySignal, (intent: FileChoiceIntent) => {
+        const element = input.current;
+        if (!element) throw new Error('File selection is unavailable');
+        element.accept = intent.accept;
+        element.multiple = intent.multiple;
+        element.click();
+      }),
+    [identitySignal],
+  );
+
+  useSyncExternalStore(files.subscribe, files.getRevision);
+  const selection = files.getSnapshot();
+
+  useEffect(() => {
+    const element = input.current;
+    if (!element) return;
+    const cancel = () => files.canceled();
+    element.addEventListener('cancel', cancel);
+    return () => element.removeEventListener('cancel', cancel);
+  }, [files]);
+
+  useEffect(() => {
+    if (!scope || scope.signal.aborted) {
+      activeBindingKey.current = '';
+      return;
+    }
+    const bindingKey = `${scope.viewKey}:${crypto.randomUUID()}`;
+    activeBindingKey.current = bindingKey;
+    files.setBinding({
+      targetRef: identityKey,
+      viewKey: bindingKey,
+      signal: scope.signal,
+      send: (value) => {
+        const message = value as { type?: string; id?: string; key?: string; files?: File[] };
+        if (message.type !== 'selected-files' || !message.id || !message.key || !message.files) return;
+        const receiver = listeners.current.get(message.key);
+        if (!receiver) {
+          files.acknowledged(message.id, bindingKey, 'The original file input is no longer active.');
+          return;
+        }
+        try {
+          receiver(message.files);
+          files.acknowledged(message.id, bindingKey);
+        } catch (error) {
+          files.acknowledged(message.id, bindingKey, error instanceof Error ? error.message : String(error));
+        }
+      },
+    });
+    for (const key of listeners.current.keys()) {
+      files.inputReady(key, true, bindingKey);
+    }
+  }, [files, identityKey, scope]);
+
+  const drafts = useMemo<WorkspaceDrafts>(
+    () => ({
+      read: (key) => files.snapshot(identityKey)[key],
+      write: (key, value) => files.saveDraft(identityKey, key, value),
+    }),
+    [files, identityKey],
+  );
+
+  const workspaceFiles = useMemo<WorkspaceFiles | undefined>(() => {
+    if (kind !== 'android') return undefined;
+    return {
+      choose: (intent) => {
+        files.choose(intent, identityKey, activeBindingKey.current, files.snapshot(identityKey));
+      },
+      subscribe: (key, enabled, receive) => {
+        if (enabled) listeners.current.set(key, receive);
+        else listeners.current.delete(key);
+        if (activeBindingKey.current) {
+          files.inputReady(key, enabled, activeBindingKey.current);
+        }
+        return () => {
+          if (listeners.current.get(key) === receive) {
+            listeners.current.delete(key);
+          }
+          if (activeBindingKey.current) {
+            files.inputReady(key, false, activeBindingKey.current);
+          }
         };
-        void operation().then(result=>{if(!signal.aborted)port?.postMessage({id:message.id,result});},error=>port?.postMessage({id:message.id,error:String(error)}));};port.start();frame.current!.contentWindow!.postMessage({type:'videolingo-connect',kind,locale,drafts:files.snapshot(selected)},location.origin,[channel.port2]);};
-    window.addEventListener('message',receive);signal.addEventListener('abort',()=>{port?.postMessage({ended:true});port?.close();},{once:true});
-    void (async()=>{try{const values=(await scope.client.integration.listCatalog()).filter(value=>value.integrationId==='videolingo.workspace.v1'&&value.available&&value.permittedOperations.includes('inspect'));if(values.length!==1)throw new Error('Open VideoLingo on the PC and allow this source in Home → Integrations.');selected=values[0].targetRef;remote=remoteVideoLingoSession({...scope,signal},selected);await remote.call('inspect');await navigator.serviceWorker.register(WEB_SCOPE+'videolingo-media-worker.js',{scope:WEB_SCOPE});await navigator.serviceWorker.ready;signal.throwIfAborted();setError('');setTarget(selected);}catch(error){if(!signal.aborted)setError(String(error));}})();
-    return()=>{control.abort();window.removeEventListener('message',receive);};
-  },[scope,kind,locale,attempt,files,reportSave]);
-  return <><p className="vl-remote-note">{locale==='zh'?'保持 PC 上的 VideoLingo 运行。这里读取并编辑原 PC 项目；AI、批次和文件处理仍在 PC 完成，导出保存到当前设备。':'Keep VideoLingo open on your PC. This device reads and edits those original projects; AI, batches and media processing stay on the PC. Exports save to this device.'}</p>{error&&<div role="alert" className="vl-error">{error}<Button tone="secondary" onClick={()=>{setTarget('');setAttempt(value=>value+1);}}>{locale==='zh'?'重试':'Retry'}</Button></div>}{target&&<iframe ref={frame} key={target+':'+attempt} title="VideoLingo workspace" src={WEB_SCOPE+'workspace.html'}/>}</>;
+      },
+    };
+  }, [files, identityKey, kind]);
+
+  const platform = useMemo(
+    () =>
+      createTunnelVideoLingoPlatform({
+        kind,
+        locale,
+        getSignal: () => scopeSignalRef.current,
+        drafts,
+        files: workspaceFiles,
+        reportSave,
+      }),
+    [kind, locale, drafts, workspaceFiles, reportSave],
+  );
+
+  return (
+    <>
+      <input
+        ref={input}
+        type="file"
+        hidden
+        aria-label="Android file selection"
+        onChange={(event) => {
+          const chosen = Array.from(event.currentTarget.files || []);
+          event.currentTarget.value = '';
+          files.selected(chosen);
+        }}
+      />
+      {selection && (
+        <section className="vl-file-selection" aria-live="polite">
+          <strong>{selection.files.map((file) => file.name).join(', ')}</strong>
+          <p>
+            {locale === 'zh'
+              ? '已保留所选文件。恢复原 PC 连接后，点击继续上传；不会自动发送或重做任务。'
+              : 'The selected files are retained. Reconnect the original PC, then continue upload explicitly. No work is replayed automatically.'}
+          </p>
+          {selection.error && <p role="alert">{selection.error}</p>}
+          <div>
+            <Button disabled={!files.canDeliver()} onClick={() => files.deliver()}>
+              {locale === 'zh' ? '继续上传' : 'Continue upload'}
+            </Button>
+            <Button tone="secondary" disabled={selection.state === 'delivering'} onClick={() => files.discard()}>
+              {locale === 'zh' ? '取消选择' : 'Discard selection'}
+            </Button>
+          </div>
+        </section>
+      )}
+      {saved && (
+        <p className="vl-file-selection" role="status">
+          {saved}
+        </p>
+      )}
+      <p className="vl-remote-note">
+        {locale === 'zh'
+          ? '保持 PC 上的 VideoLingo 运行。这里通过加密通道直接读取并编辑原 PC 项目；AI、批次和媒体处理仍在 PC 完成，导出保存到当前设备。'
+          : 'Keep VideoLingo open on your PC. This device reads and edits those original projects over your encrypted Nimi tunnel; AI, batches, and media processing stay on the PC, and exports save to this device.'}
+      </p>
+      {!scope && (
+        <p role="status" className="vl-remote-note">
+          {mountedOnce
+            ? (locale === 'zh' ? '正在重新连接 PC 工作区，当前草稿已保留。' : 'Reconnecting to your PC workspace. Your current draft is retained.')
+            : (locale === 'zh' ? '正在等待连接主电脑上的 VideoLingo…' : 'Waiting to connect to VideoLingo on your primary PC…')}
+        </p>
+      )}
+      <div className="vl-remote-body">
+        {mountedOnce && (
+          <VideoLingoPlatformProvider platform={platform}>
+            <Workspace locale={locale} connected={Boolean(scope)} />
+          </VideoLingoPlatformProvider>
+        )}
+      </div>
+    </>
+  );
 }
-function Account({locale}:{locale:'zh'|'en'}){const {snapshot}=useNimiAppSession();if(snapshot.identity.status!=='signed-in')return null;return <Popover><PopoverTrigger asChild><Button tone="secondary" size="sm">{snapshot.identity.user?.displayName||'Nimi'}</Button></PopoverTrigger><PopoverContent align="end" className="w-80 max-w-[calc(100vw-2rem)] p-4"><NimiAccountControl language={locale}/></PopoverContent></Popover>;}
-function IdentityWorkspace({kind,locale,identitySignal}:{kind:'web'|'android';locale:'zh'|'en';identitySignal:AbortSignal}){
-  const input=useRef<HTMLInputElement>(null);
-  const [saved,setSaved]=useState('');
-  const [reportSave]=useState(()=>(message:string)=>{if(!identitySignal.aborted)setSaved(message);});
-  const [files]=useState(()=>new IdentityFiles(identitySignal,intent=>{const element=input.current;if(!element)throw new Error('File selection is unavailable');element.accept=intent.accept;element.multiple=intent.multiple;element.click();}));
-  useSyncExternalStore(files.subscribe,files.getRevision);
-  const selection=files.getSnapshot();
-  useEffect(()=>{const element=input.current;if(!element)return;const cancel=()=>files.canceled();element.addEventListener('cancel',cancel);return()=>element.removeEventListener('cancel',cancel);},[files]);
-  return <><input ref={input} type="file" hidden aria-label="Android file selection" onChange={event=>{const chosen=Array.from(event.currentTarget.files||[]);event.currentTarget.value='';files.selected(chosen);}}/>
-    {selection&&<section className="vl-file-selection" aria-live="polite"><strong>{selection.files.map(file=>file.name).join(', ')}</strong><p>{locale==='zh'?'已保留所选文件。恢复原 PC 连接后，点击继续上传；不会自动发送或重做任务。':'The selected files are retained. Reconnect the original PC, then continue upload explicitly. No work is replayed automatically.'}</p>{selection.error&&<p role="alert">{selection.error}</p>}<div><Button disabled={!files.canDeliver()} onClick={()=>files.deliver()}>{locale==='zh'?'继续上传':'Continue upload'}</Button><Button tone="secondary" disabled={selection.state==='delivering'} onClick={()=>files.discard()}>{locale==='zh'?'取消选择':'Discard selection'}</Button></div></section>}
-    {saved&&<p className="vl-file-selection" role="status">{saved}</p>}
-    <NimiAppAccessGate title="VideoLingo" language={locale}>{scope=><Workspace key={scope.viewKey+locale} scope={scope} kind={kind} locale={locale} files={files} reportSave={reportSave}/>}</NimiAppAccessGate>
-  </>;
+
+function RemoteShell({ kind }: { kind: 'web' | 'android' }) {
+  const [locale, setLocale] = useState<'zh' | 'en'>(navigator.language.startsWith('zh') ? 'zh' : 'en');
+  const [snapshot, setSnapshot] = useState<NimiAppSessionSnapshot | null>(null);
+  const [scope, setScope] = useState<NimiAppScope | null>(null);
+  const zh = locale === 'zh';
+
+  useEffect(() => {
+    const controller = new AbortController();
+    let cleanup: (() => void) | undefined;
+
+    void waitForNimiShell({ signal: controller.signal })
+      .then((shell) => {
+        if (controller.signal.aborted) return;
+        const sync = () => {
+          setSnapshot(shell.snapshot);
+          setScope(shell.scope);
+        };
+        sync();
+        const onState = () => sync();
+        const onScope = (event: Event) => {
+          const detail = (event as CustomEvent<{ scope?: NimiAppScope | null }>).detail;
+          setSnapshot(shell.snapshot);
+          setScope(detail?.scope ?? shell.scope);
+        };
+        shell.addEventListener('nimi:state-change', onState);
+        shell.addEventListener('nimi:scope-change', onScope);
+        shell.addEventListener('nimi:disconnected', onState);
+        shell.addEventListener('nimi:revoked', onState);
+        cleanup = () => {
+          shell.removeEventListener('nimi:state-change', onState);
+          shell.removeEventListener('nimi:scope-change', onScope);
+          shell.removeEventListener('nimi:disconnected', onState);
+          shell.removeEventListener('nimi:revoked', onState);
+        };
+      })
+      .catch(() => undefined);
+
+    return () => {
+      controller.abort();
+      cleanup?.();
+    };
+  }, []);
+
+  const identity = snapshot?.identity.status === 'signed-in' ? snapshot.identity : null;
+
+  return (
+    <div className="vl-remote-shell">
+      <header>
+        <strong>
+          <img src={appIcon} alt="" width={28} height={28} />
+          VideoLingo
+        </strong>
+        <div>
+          <Button tone="secondary" size="sm" onClick={() => setLocale(zh ? 'en' : 'zh')}>
+            {zh ? 'English' : '中文'}
+          </Button>
+          <nimi-status-pill variant="pill" align="end" />
+        </div>
+      </header>
+      {identity ? (
+        <IdentityWorkspace
+          key={identity.viewKey}
+          kind={kind}
+          locale={locale}
+          identityKey={identity.viewKey}
+          identitySignal={identity.signal}
+          scope={scope}
+        />
+      ) : (
+        <p role="status" className="vl-remote-note">
+          {zh
+            ? '请先登录 Nimi 账号以连接你主电脑上的 VideoLingo 工作区。'
+            : 'Sign in with your Nimi account to connect to VideoLingo on your primary PC.'}
+        </p>
+      )}
+    </div>
+  );
 }
-function Shell({kind}:{kind:'web'|'android'}){const {snapshot}=useNimiAppSession();const identity=snapshot.identity.status==='signed-in'?snapshot.identity:null;const [locale,setLocale]=useState<'zh'|'en'>(navigator.language.startsWith('zh')?'zh':'en');return <div className="vl-remote-shell"><header><strong>VideoLingo</strong><div><Button tone="secondary" size="sm" onClick={()=>setLocale(value=>value==='zh'?'en':'zh')}>{locale==='zh'?'English':'中文'}</Button><Account locale={locale}/></div></header><NimiAppAccessGate title="VideoLingo" language={locale} requireRuntime={false}>{identity&&<IdentityWorkspace key={identity.viewKey} kind={kind} locale={locale} identitySignal={identity.signal}/>}</NimiAppAccessGate></div>;}
-export function mountRemoteVideoLingo(session:NimiAppSession,kind:'web'|'android'){const root=createRoot(document.getElementById('root')!);root.render(<NimiThemeProvider accentPack="nimi-accent"><TooltipProvider><NimiAppSessionProvider session={session}><Shell kind={kind}/></NimiAppSessionProvider></TooltipProvider></NimiThemeProvider>);void session.start();return()=>{root.unmount();session.dispose();};}
+
+export function mountRemoteVideoLingo(kind: 'web' | 'android') {
+  const root = createRoot(document.getElementById('root')!);
+  root.render(
+    <NimiThemeProvider>
+      <TooltipProvider>
+        <RemoteShell kind={kind} />
+      </TooltipProvider>
+    </NimiThemeProvider>,
+  );
+  return () => {
+    root.unmount();
+  };
+}
