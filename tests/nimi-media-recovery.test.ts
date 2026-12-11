@@ -27,12 +27,16 @@ function fixture(kind: 'transcribe' | 'separate', reason: string, channels = 2) 
     return { config: { capabilities: [intent] }, effectiveSelections: [{ capabilityContract, state: 'ready', resource }] };
   } } as never,
     ai: { text: {} as never, artifacts: {
+      uploadStream: async ({ body, mimeType, signal }: { body: Uint8Array; mimeType: string; signal: AbortSignal }) => {
+        uploads++;
+        assert.equal(kind, 'transcribe');
+        assert.equal(mimeType, 'audio/wav');
+        assert.equal(signal.aborted, false);
+        assert.deepEqual(body, Buffer.from([1]));
+        return { artifactId: 'owned-transcribe-input', mimeType, sizeBytes: 1 };
+      },
       upload: async (input: unknown) => {
         uploads++;
-        if (kind === 'transcribe') {
-          assert.deepEqual(input, { mimeType: 'audio/wav', bytes: Buffer.from([1]) });
-          return { artifactId: 'owned-transcribe-input', mimeType: 'audio/wav', sizeBytes: 1 };
-        }
         assert.deepEqual(input, uploads === 1
           ? { mimeType: 'audio/wav', source: { kind: 'app-asset', relativePath: 'chunk1' }, audioPreparation: { profile: 'canonical-pcm-v1' } }
           : { mimeType: 'audio/wav', source: { kind: 'artifact', artifactId: 'owned-separation-input' },

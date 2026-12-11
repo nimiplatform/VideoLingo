@@ -170,7 +170,7 @@ export class ModelOperations {
     if (pending) return pending;
     const operation = (async () => {
     const mimeType = path.extname(actual).toLowerCase() === '.mp3' ? 'audio/mpeg' : 'audio/wav';
-    const uploaded = await this.services.ai.artifacts.upload({ mimeType, bytes });
+    const uploaded = await this.services.ai.artifacts.uploadStream({ mimeType, body: bytes, signal: this.context.signal });
     const result = await this.cachedSpeechJob(`voice-${key}`, {
       type: 'voice-create',
       creationSource: 'reference-audio',

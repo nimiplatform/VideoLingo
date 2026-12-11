@@ -114,7 +114,7 @@ metadata:
             description: Check timing and translation side by side, save corrections, and export SRTs or a subtitled video.
             showcase_id: subtitle-review
       zh:
-        introduction_file: NIMI_APP.zh.md
+
         tagline: 从一段原声开始，制作另一种语言的字幕。
         highlights:
           - id: timed-transcript

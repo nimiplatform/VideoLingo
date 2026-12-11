@@ -1296,7 +1296,7 @@ export class Projects {
           const bytes = Buffer.concat(parts);
           this.guard(task.epoch);
           task.abort.signal.throwIfAborted();
-          const uploaded = await this.services.ai.artifacts.upload({ mimeType: 'audio/wav', bytes });
+          const uploaded = await this.services.ai.artifacts.uploadStream({ mimeType: 'audio/wav', body: bytes, signal: task.abort.signal });
           this.guard(task.epoch);
           task.abort.signal.throwIfAborted();
           job = (await this.services.ai.scenarioJobs.submit(
