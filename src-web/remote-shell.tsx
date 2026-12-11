@@ -259,7 +259,6 @@ function RemoteShell({ kind }: { kind: 'web' | 'android' }) {
           <Button tone="secondary" size="sm" onClick={() => setLocale(zh ? 'en' : 'zh')}>
             {zh ? 'English' : '中文'}
           </Button>
-          <nimi-status-pill variant="pill" align="end" />
         </div>
       </header>
       {identity ? (

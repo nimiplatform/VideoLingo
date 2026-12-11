@@ -6,10 +6,8 @@ import { VoiceSettings } from './voice-settings.js';
 import { dubbingSettingsFor, validateDubbingInput } from '../src-electron/dubbing-settings.js';
 import { translator } from './localization.js';
 import React, { useEffect, useRef, useState } from 'react';
-import { getNimiShell } from '@nimiplatform/app-shell';
 import { Button, StatusBadge } from '@nimiplatform/kit/ui';
 import { errorText, isWorking, sourceLanguageFor, type DubbingInput, type TaskSheetRow, type PreviewInput, type TranslationInput, type VideoLingoProject } from '../src-electron/project-types.js';
-import { slotIdForCapability } from '../src-electron/ai-slots.js';
 import { hostReadFailure } from './startup-access.js';
 import { BatchPanel } from './batch-panel.js';
 import { SubtitleReviewPanel } from './subtitle-review.js';
@@ -22,21 +20,6 @@ import { subtitleKey } from '../src-electron/subtitles.js';
 import './styles.css';
 
 import { useVideoLingoPlatform } from './platform.js';
-
-function ModelSlotsPanel({ locale }: { locale: string }) {
-  const zh = locale.startsWith('zh');
-  return <section aria-label={zh ? 'AI 模型配置' : 'AI model configuration'}>
-    <p>{zh ? '点击以下模型胶囊在 Nimi 抽屉中选择或切换模型。更改会保存到当前 Nimi 账户，处理任务在主电脑上执行。' : 'Select any model pill below to configure it in the Nimi drawer. Selections are saved for your Nimi account and run on your connected PC.'}</p>
-    <div className="vl-row">
-      <nimi-model-pill slot-id="transcribe" />
-      <nimi-model-pill slot-id="translate" />
-      <nimi-model-pill slot-id="annotate" />
-      <nimi-model-pill slot-id="separate" />
-      <nimi-model-pill slot-id="speech" />
-      <nimi-model-pill slot-id="voice" />
-    </div>
-  </section>;
-}
 
 function SeparationAudio({ assetPath, label }: { assetPath: string; label: string }) {
   const platform = useVideoLingoPlatform();
@@ -53,9 +36,9 @@ function SeparationAudio({ assetPath, label }: { assetPath: string; label: strin
   return <div><strong>{label}</strong>{url && <audio controls src={url} aria-label={label} />}{error && <p role="alert">{error}</p>}</div>;
 }
 
-function DubbingPanel({ project, locale, disabled, run, configure, cancel, dub, download, save, onBusy }: {
+function DubbingPanel({ project, locale, disabled, run, cancel, dub, download, save, onBusy }: {
   project: VideoLingoProject; locale: string; disabled: boolean;
-  run: (input: PreviewInput) => Promise<void>; configure: (capability: string) => void; cancel: () => Promise<void>;
+  run: (input: PreviewInput) => Promise<void>; cancel: () => Promise<void>;
   onBusy: (busy: boolean) => void; save: (input: DubbingInput) => Promise<void>; dub: (input: DubbingInput) => Promise<void>; download: (assetPath: string) => Promise<void>;
 }) {
   const platform = useVideoLingoPlatform();
@@ -70,7 +53,7 @@ function DubbingPanel({ project, locale, disabled, run, configure, cancel, dub, 
   const previewWorking = ['translating-preview', 'voice-preview'].includes(project.state);
   return <section className="vl-section"><h3>{t('c. Dubbing', 'c. 配音')}</h3>
     <p>{t('Choose a voice, then generate the full dub. Vocal separation, audio tasks, speech and the final mix run in sequence.', '选择声音后开始整片配音。人声分离、配音任务、语音生成和最终合成依次自动执行。')}</p>
-    <VoiceSettings project={project} value={voice} change={setVoice} platform={platform} locale={locale} disabled={disabled || saving} configure={configure} onBusy={setUploading} />
+    <VoiceSettings project={project} value={voice} change={setVoice} platform={platform} locale={locale} disabled={disabled || saving} onBusy={setUploading} />
     <Button tone="secondary" disabled={disabled || uploading || saving} onClick={store}>{t('Save voice settings', '保存配音设置')}</Button>
     {error && <p className="vl-error" role="alert">{error}</p>}
     <div className="vl-row"><Button disabled={disabled || uploading || saving || project.translation?.state !== 'completed' || (voiceKind !== 'reference' && !voiceId) || (voiceKind === 'reference' && referenceMode === 'provided' && !referencePath)} onClick={() => {
@@ -86,7 +69,7 @@ function DubbingPanel({ project, locale, disabled, run, configure, cancel, dub, 
     {error && <p className="vl-error" role="alert">{error}</p>}
     {preview && <p role="status">{t('Preview', '预览')}：{({ running: t('Running', '运行中'), completed: t('Completed', '完成'), failed: t('Failed', '失败'), canceled: t('Canceled', '已取消'), interrupted: t('Interrupted', '已中断') })[preview.state]}</p>}
     {preview?.error && <p className="vl-error" role="alert">{preview.error}</p>}
-    {preview?.voiceAssetId && <p>{t('Created VoiceAsset', '已创建音色')}：{preview.voiceAssetId}</p>}
+    {preview?.voiceAssetId && <p>{t('Saved voice', '已保存音色')}：{preview.voiceAssetId}</p>}
     {preview?.state === 'completed' && preview.text && <textarea aria-label={t('Preview translation', '预览译文')} readOnly value={preview.text} rows={3} />}
     {preview?.state === 'completed' && preview.audioPath && <><p>{preview.durationSeconds?.toFixed(3)} s · {preview.sampleRateHz} Hz · {preview.channels} {t('channels', '声道')}</p><SeparationAudio assetPath={preview.audioPath} label={t('Voice preview', '声音预览')} /></>}
     </details>
@@ -111,9 +94,9 @@ function DubbingVideo({ assetPath, label = 'Dubbed video' }: { assetPath: string
   return <>{url && <video src={url} controls aria-label={label} />}{error && <p role="alert">{error}</p>}</>;
 }
 
-function TranslationPanel({ project, locale, disabled, run, cancel, configure, download }: {
+function TranslationPanel({ project, locale, disabled, run, cancel, download }: {
   project: VideoLingoProject; locale: string; disabled: boolean; run: (input: TranslationInput) => Promise<void>;
-  cancel: () => Promise<void>; configure: () => void; download: (assetPath: string) => Promise<void>;
+  cancel: () => Promise<void>; download: (assetPath: string) => Promise<void>;
 }) {
   const platform = useVideoLingoPlatform();
   const t = translator(locale);
@@ -137,7 +120,6 @@ function TranslationPanel({ project, locale, disabled, run, cancel, configure, d
       })().catch(error => setError(errorText(error))).finally(() => setUploading(false));
     }} />
     <div className="vl-row"><Button disabled={disabled || uploading || project.nlp?.state !== 'completed'} onClick={() => void run({ targetLanguage: target, reflect, ...(terms ? { customTermsAssetPath: terms } : {}) })}>{t('Run or resume translation', '运行或恢复翻译')}</Button>
-      <Button tone="secondary" onClick={configure}>{t('Translation model', '翻译模型配置')}</Button>
       <Button tone="secondary" disabled={project.state !== 'translating' && !stage?.runtimeJobId} onClick={() => void cancel()}>{t('Stop translation', '停止翻译')}</Button></div>
     {error && <p role="alert">{error}</p>}
     {stage && <p role="status">{t('Translation', '翻译')}：{stage.state} · {stage.completedSteps.length} / 5 · {stage.step || ''}</p>}
@@ -198,10 +180,10 @@ export function Workspace({ locale, connected = true }: { locale: string; connec
   const [readInterrupted, setReadInterrupted] = useState(false);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
-  const [configOpen, setConfigOpen] = useState(false);
+
   const [page, setPage] = useWorkspaceDraft<'project' | 'batch'>('workspace-page', () => 'project');
   const [referenceBusy, setReferenceBusy] = useState(false);
-  const [configCapability, setConfigCapability] = useState('audio.transcribe');
+
   const [languageHint, setLanguageHint] = useState('');
   const [rememberedProject,setRememberedProject] = useWorkspaceDraft('workspace-project', () => '');
   const selectedId = useRef(rememberedProject);
@@ -271,15 +253,6 @@ export function Workspace({ locale, connected = true }: { locale: string; connec
     try { await operation(); } catch (error) { setError(errorText(error)); }
     finally { setBusy(false); }
   };
-  const configureModel = (capability: string) => {
-    setConfigCapability(capability);
-    const shell = getNimiShell();
-    if (shell) {
-      shell.openModelDrawer(slotIdForCapability(capability));
-    } else {
-      setConfigOpen(true);
-    }
-  };
   const importInto = async (target: VideoLingoProject, file: File) => {
     const controller = new AbortController(); uploadAbort.current = controller;
     setUploadProgress({ name: file.name, bytes: 0, total: file.size });
@@ -330,18 +303,26 @@ export function Workspace({ locale, connected = true }: { locale: string; connec
     : { empty: 'Waiting for media', ready: 'Ready to transcribe', preparing: 'Preparing audio', transcribing: 'Transcribing', saving: 'Saving transcription', paused: 'Paused', transcribed: 'Transcription complete', 'no-speech': 'No speech detected', canceled: 'Stopped', failed: 'Failed', interrupted: 'Ready to resume' };
 
   return <div className="vl-workspace">
-    <div className="vl-row"><StatusBadge tone={bound ? 'success' : 'warning'}>{checkingAccess ? t('Connecting to Nimi…', '正在连接 Nimi…') : readInterrupted ? t('Project read interrupted; refresh to reconnect', '项目读取中断，请刷新恢复') : bound ? t('Nimi connected', 'Nimi 已连接') : t('Nimi access required', '需要 Nimi 访问')}</StatusBadge>
-      <Button tone="secondary" onClick={() => setConfigOpen(!configOpen)}>{t('AI configuration', 'AI 配置')}</Button>
-      <Button tone="secondary" disabled={checkingAccess || !connected} onClick={() => void load()}>{t('Refresh', '刷新')}</Button>
-      {platform.kind === 'desktop' && <nimi-status-pill variant="pill" align="end" />}</div>
-    {error && <div className="vl-error" role="alert">{error}{/ai.config.not.found|configure .+ first|model.not.found/i.test(error) && <Button tone="secondary" onClick={() => configureModel(configCapability)}>{t('Model settings', '模型设置')}</Button>}</div>}
+    {!bound && (
+      <p role="status" className="vl-notice">
+        {checkingAccess
+          ? t('Opening your projects…', '正在打开项目…')
+          : readInterrupted
+            ? t('Project access was interrupted. Refresh to reconnect.', '项目读取中断，请刷新重连。')
+            : t('Connect to Nimi Home to open your projects.', '连接 Nimi Home 后可打开项目。')}
+      </p>
+    )}
+    {error && <div className="vl-error" role="alert">{error}</div>}
     {notice && <div className="vl-notice" role="status">{notice}</div>}
     {uploadProgress && <section className="vl-upload-progress" role="status"><p>{t('Importing media', '正在导入媒体')}：{uploadProgress.name} · {Math.round(uploadProgress.bytes / uploadProgress.total * 100)}%</p>
       <progress value={uploadProgress.bytes} max={uploadProgress.total} /><Button tone="secondary" onClick={() => uploadAbort.current?.abort()}>{t('Cancel import', '取消导入')}</Button></section>}
     <nav className="vl-navigation" aria-label={t('Workspace', '工作区')}><Button tone={page === 'project' ? undefined : 'secondary'} onClick={() => setPage('project')}>{t('Video translation', '视频翻译')}</Button>
-      <Button tone={page === 'batch' ? undefined : 'secondary'} onClick={() => setPage('batch')}>{t('Batch processing', '批量处理')}</Button></nav>
-    {configOpen && <div className="vl-config"><ModelSlotsPanel locale={locale} /></div>}
-    <section hidden={page !== 'batch'}><BatchPanel locale={locale} bound={bound} platform={platform} configure={capability => configureModel(capability)} command={command} projects={projects}
+      <Button tone={page === 'batch' ? undefined : 'secondary'} onClick={() => setPage('batch')}>{t('Batch processing', '批量处理')}</Button>
+      <Button tone="secondary" disabled={checkingAccess || !connected || busy} onClick={() => void load()}>
+        {t('Refresh projects', '刷新项目')}
+      </Button>
+    </nav>
+    <section hidden={page !== 'batch'}><BatchPanel locale={locale} bound={bound} platform={platform} command={command} projects={projects}
       selectProject={async id => { choose(await command<VideoLingoProject>('project.get', { projectId: id })); setPage('project'); }}
       readSheet={async file => {
         if (!file.name.toLowerCase().endsWith('.xlsx') || !file.size || file.size > 5 * 1024 ** 2) throw new Error('Choose an XLSX task sheet up to 5 MiB');
@@ -393,7 +374,7 @@ export function Workspace({ locale, connected = true }: { locale: string; connec
         const created = await command<VideoLingoProject>('project.create', { title: t('Link import', '链接导入') });
         setProjects(previous => [created, ...previous]); choose(created);
       })}>{t('Import from a link', '从链接导入')}</Button>
-      <p>{t('Choose a video or audio file, or configure a link download before starting subtitles.', '选择视频或音频文件，或先配置链接下载，再开始字幕处理。')}</p>
+      <p>{t('Import a video or recording, or download one from a link.', '导入视频或录音，也可以从链接下载。')}</p>
     </section>}
     {opening && <p role="status">{t('Opening project…', '正在打开项目…')}</p>}
     {project && <>
@@ -470,7 +451,6 @@ export function Workspace({ locale, connected = true }: { locale: string; connec
           const value = await command<VideoLingoProject>('project.separate', { projectId: id });
           if (selectedId.current === id) setProject(value);
         })}>{project.separation?.state === 'completed' ? t('Separate again', '重新分离') : project.separation ? t('Resume separation', '恢复分离') : t('Start separation', '开始分离')}</Button>
-          <Button tone="secondary" onClick={() => configureModel('audio.separate')}>{t('Separation configuration', '分离配置')}</Button>
           <Button tone="secondary" disabled={!separationWorking || busy} onClick={() => void perform(() => task('pause'))}>{t('Pause separation', '暂停分离')}</Button>
           <Button tone="secondary" disabled={!separationWorking || busy} onClick={() => void perform(() => task('cancel'))}>{t('Stop separation', '停止分离')}</Button></div>
         {project.separation && <p role="status">{({ running: t('Separating', '正在分离'), receiving: t('Receiving and checking both audio outputs', '接收并检查两路音频'), paused: t('Paused', '已暂停'), completed: t('Separation complete', '分离完成'), canceled: t('Stopped', '已停止'), failed: t('Separation failed', '分离失败'), interrupted: t('Ready to resume', '等待恢复') })[project.separation.state]} · {project.separation.currentChunk} / {project.separation.chunks?.length || project.chunks.length}</p>}
@@ -489,7 +469,6 @@ export function Workspace({ locale, connected = true }: { locale: string; connec
           const id = project.id; const value = await command<VideoLingoProject>('project.split-nlp', { projectId: id });
           if (selectedId.current === id) setProject(value);
         })}>{project.nlp ? t('Resume sentence splitting', '运行或恢复分句') : t('Split subtitle sentences', '字幕分句')}</Button>
-          <Button tone="secondary" onClick={() => configureModel('text.annotate')}>{t('Language analysis configuration', '语言分析配置')}</Button>
           <Button tone="secondary" disabled={project.state !== 'annotating' && !project.nlp?.runtimeJobId} onClick={() => void perform(() => task('cancel'))}>{t('Stop sentence splitting', '停止分句')}</Button></div>
         {project.nlp && <p role="status">{t('Sentence splitting', '分句')}：{project.nlp.state} · {Object.keys(project.nlp.jobs).length} {t('analysis batches', '分析批次')}</p>}
         {project.nlp?.error && <p className="vl-error" role="alert">{project.nlp.error}</p>}
@@ -497,7 +476,7 @@ export function Workspace({ locale, connected = true }: { locale: string; connec
         {project.nlp?.textTruncated && <p>{t('This is a bounded preview; processing still uses the complete sentence file.', '此处为有限预览，处理仍使用完整分句文件。')}</p>}
       </section>
       <TranslationPanel key={`translation-${project.id}`} project={project} locale={locale} disabled={working || busy || !bound || !editable}
-        configure={() => configureModel('text.generate')} cancel={() => perform(() => task('cancel'))}
+        cancel={() => perform(() => task('cancel'))}
         download={assetPath => perform(() => download(assetPath))}
         run={input => perform(async () => { const id = project.id; const value = await command<VideoLingoProject>('project.translate', { projectId: id, input }); if (selectedId.current === id) setProject(value); })} />
       </details>
@@ -515,7 +494,6 @@ export function Workspace({ locale, connected = true }: { locale: string; connec
           await command('project.update-dubbing-settings', { projectId: id, input });
           await command<Batch>('project.run-dubbing', { projectId: id, input });
           const value = await command<VideoLingoProject>('project.get', { projectId: id }); if (selectedId.current === id) setProject(value); })}
-        configure={capability => configureModel(capability)}
         run={input => perform(async () => { const id = project.id; const value = await command<VideoLingoProject>('project.preview', { projectId: id, input }); if (selectedId.current === id) setProject(value); })}
         cancel={() => perform(() => task('cancel'))} />
       {(project.dubbing || project.cleanupPending === 'dubbing') && <details className="vl-cleanup-section"><summary>{t('Manage dubbing files', '管理配音文件')}</summary>

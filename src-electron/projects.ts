@@ -14,7 +14,7 @@ import { ModelOperations } from './model-operations.js';
 import { extractNimiErrorFields } from '@nimiplatform/sdk/types';
 import { isMissingJob, retainedJob } from './job-recovery.js';
 import { currentSubtitleRevision, subtitleFiles, subtitleKey, subtitleIssues, subtitleOutputs, SUBTITLE_FILES, SUBTITLE_LIMIT, type SubtitleReview, type SubtitleSaveInput } from './subtitles.js';
-import { slotIdForCapability } from './ai-slots.js';
+import { projectModels } from './ai-slots.js';
 import { businessSettings, DEFAULT_BUSINESS_SETTINGS, LEGACY_DEFAULT_BUSINESS_SETTINGS, pythonBusinessSettings, translationSettings, validateBusinessSettings, type BusinessSettings } from './business-settings.js';
 
 type Services = { storage: NimiLocalAppClient['storage']; aiConfig: Pick<NimiLocalAppClient['aiConfig'], 'get'>; ai: Pick<NimiLocalAppAIConsumptionClient, 'scenarioJobs' | 'text' | 'artifacts'> };
@@ -833,12 +833,12 @@ export class Projects {
     });
   }
 
-  private async selectionKey(capability: string): Promise<string> {
-    const slotId = slotIdForCapability(capability);
+  private async selectionKey(capability: keyof typeof projectModels): Promise<string> {
+    const { slotId, task } = projectModels[capability];
     const snapshot = await this.services.aiConfig.get({ slotId });
     const selection = snapshot.effectiveSelections.find(item => item.capabilityContract === capability);
     if (!selection || selection.state !== 'ready' || !selection.resource) {
-      throw new Error(`Configure ${capability} in AI configuration first. ${selection?.reasons.join(', ') || ''}`);
+      throw new Error(`Choose an available model for ${task} using the Nimi button at the edge of the window.`);
     }
     // Cache lineage only. Runtime still selects the execution resource itself.
     return JSON.stringify({ intent: snapshot.config?.capabilities.find(item => item.capabilityContract === capability), resource: selection.resource });

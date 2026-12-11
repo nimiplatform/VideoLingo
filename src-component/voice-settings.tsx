@@ -5,15 +5,25 @@ import type { VideoLingoPlatform } from './platform.js';
 import { errorText, type DubbingInput, type VideoLingoProject } from '../src-electron/project-types.js';
 import { translator } from './localization.js';
 
-export function VoiceSettings({ project, value, change, platform, locale, disabled, configure, onBusy, inputScope = 'project' }: {
+export function VoiceSettings({ project, value, change, platform, locale, disabled, onBusy, inputScope = 'project' }: {
   project: VideoLingoProject; value: DubbingInput; change: (value: DubbingInput) => void; platform: VideoLingoPlatform;
-  inputScope?: string; locale: string; disabled: boolean; configure: (capability: string) => void; onBusy?: (busy: boolean) => void;
+  inputScope?: string; locale: string; disabled: boolean; onBusy?: (busy: boolean) => void;
 }) {
   const t = translator(locale), patch = (fields: Partial<DubbingInput>) => change({ ...value, ...fields });
   const [voices, setVoices] = useState<{ id: string; label: string }[]>([]);
   const [refresh, setRefresh] = useState(0), [busy, setBusy] = useState(false), [error, setError] = useState('');
   const [referenceUrl, setReferenceUrl] = useState('');
-  useEffect(() => { onBusy?.(busy); }, [busy]);
+  useEffect(() => { onBusy?.(busy); }, [busy, onBusy]);
+  useEffect(() => {
+    if (value.voiceKind !== 'preset') return;
+    const refreshSpeechVoices = (event: Event) => {
+      if ((event as CustomEvent<{ slotId: string }>).detail.slotId === 'speech') {
+        setRefresh(previous => previous + 1);
+      }
+    };
+    document.addEventListener('nimi:slot-change', refreshSpeechVoices);
+    return () => document.removeEventListener('nimi:slot-change', refreshSpeechVoices);
+  }, [value.voiceKind]);
   useEffect(() => {
     let active = true; setVoices([]); setError('');
     const load = async () => {
@@ -22,7 +32,7 @@ export function VoiceSettings({ project, value, change, platform, locale, disabl
     };
     void load().then(result => { if (active) setVoices(result); }).catch(error => { if (active) setError(errorText(error)); });
     return () => { active = false; };
-  }, [value.voiceKind, refresh]);
+  }, [value.voiceKind, refresh, platform]);
   useEffect(() => {
     let active = true, revoke: (() => Promise<void>) | undefined; setReferenceUrl('');
     if (value.voiceKind === 'reference' && value.referenceMode === 'provided' && value.referenceAssetPath) {
@@ -35,9 +45,8 @@ export function VoiceSettings({ project, value, change, platform, locale, disabl
   return <div className="vl-voice-settings">
     <div className="vl-row"><label>{t('Voice mode', '声音模式')} <select aria-label="voice-mode" value={value.voiceKind} disabled={disabled || busy}
       onChange={event => patch({ voiceKind: event.target.value as DubbingInput['voiceKind'], voiceId: '', referenceMode: value.referenceMode || 'first' })}>
-      <option value="preset">{t('Preset voice', '预置声音')}</option><option value="asset">{t('Existing VoiceAsset', '已有音色')}</option>
+      <option value="preset">{t('Preset voice', '预置声音')}</option><option value="asset">{t('Saved voice', '已有音色')}</option>
       <option value="reference">{t('Create from reference', '从参考音频创建')}</option></select></label>
-      <Button tone="secondary" onClick={() => configure('audio.synthesize')}>{t('Speech model settings', '语音模型设置')}</Button>
       {value.voiceKind !== 'reference' && <><select aria-label="dubbing-voice" value={value.voiceId || ''} disabled={disabled || busy} onChange={event => patch({ voiceId: event.target.value })}>
         <option value="">{t('Choose a voice', '选择音色')}</option>
         {value.voiceId && !voices.some(voice => voice.id === value.voiceId) && <option value={value.voiceId}>{t('Saved selection', '已保存选择')} · {value.voiceId}</option>}
@@ -49,7 +58,7 @@ export function VoiceSettings({ project, value, change, platform, locale, disabl
         onChange={event => patch({ referenceMode: event.target.value as DubbingInput['referenceMode'] })}>
         <option value="first">{t('First source segment for all lines', '首段人声用于全部台词')}</option><option value="per-segment">{t('Each matching source segment', '逐段匹配人声')}</option>
         <option value="provided">{t('Uploaded reference audio', '上传的参考音频')}</option></select></label>
-        <Button tone="secondary" onClick={() => configure('voice.create')}>{t('Configure voice creation', '配置音色创建')}</Button></div>
+      </div>
       {value.referenceMode === 'provided' && <>
         <label>{t('Voice reference audio', '声音参考音频')} <WorkspaceFileInput inputKey={`voice-reference/${inputScope}/${project.id}`} pickerLabel={t('Choose voice reference', '选择参考音频')} accept=".wav,.mp3" aria-label="voice-reference-file" disabled={disabled || busy} onFiles={files => {
           const file = files[0]; if (!file) return; setBusy(true); setError('');

@@ -11,8 +11,8 @@ import { errorText, type TaskSheetRow, type VideoLingoProject } from '../src-ele
 import { TaskSheetPanel } from './task-sheet.js';
 
 type Command = <T>(name: string, payload?: Record<string, unknown>) => Promise<T>;
-export function BatchPanel({ locale, bound, command, importFile, beginUrl, readSheet, projects, selectProject, platform, configure }: {
-  platform: VideoLingoPlatform; configure: (capability: string) => void;
+export function BatchPanel({ locale, bound, command, importFile, beginUrl, readSheet, projects, selectProject, platform }: {
+  platform: VideoLingoPlatform;
   locale: string; bound: boolean; command: Command; importFile: (file: File) => Promise<VideoLingoProject>;
   projects: VideoLingoProject[]; selectProject: (id: string) => Promise<void>;
   beginUrl: (url: string) => Promise<VideoLingoProject>; readSheet: (file: File) => Promise<{ rows: TaskSheetRow[] }>;
@@ -81,7 +81,7 @@ export function BatchPanel({ locale, bound, command, importFile, beginUrl, readS
         <label><input type="checkbox" checked={!!item.dubbing} onChange={event => patch(index, { dubbing: event.target.checked ? dubbingSettingsFor(projects.find(project => project.id === item.projectId)!) : undefined })} />{t('Include dubbing and background mixing', '生成配音并混合背景')}</label>
         {item.dubbing && projects.find(project => project.id === item.projectId) && <VoiceSettings
           project={projects.find(project => project.id === item.projectId)!} value={item.dubbing} change={dubbing => patch(index, { dubbing })}
-          inputScope="batch" platform={platform} locale={locale} disabled={busy || voiceBusy || !bound} configure={configure} onBusy={setVoiceBusy} />}
+          inputScope="batch" platform={platform} locale={locale} disabled={busy || voiceBusy || !bound} onBusy={setVoiceBusy} />}
         <label><input type="checkbox" checked={!!item.vocalEnhancement} disabled={busy} onChange={event => patch(index, { vocalEnhancement: event.target.checked })} />{t('Separate vocals before recognition', '转写前分离人声增强')}</label>
         <Button tone="secondary" onClick={() => setItems(previous => previous.filter((_, i) => i !== index))}>{t('Remove entry', '移除条目')}</Button>
       </div>)}

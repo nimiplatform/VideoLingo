@@ -4,7 +4,7 @@
 @source '../node_modules/@nimiplatform/kit/dist/**/*.{js,mjs}';
 .vl-workspace { font: 15px/1.5 system-ui, sans-serif; color: #172a31; --nimi-color-text: #172a31; }
 .vl-workspace [hidden] { display: none !important; }
-.vl-navigation { display: flex; gap: 12px; padding: 12px 0; border-bottom: 1px solid #dce3e7; }
+.vl-navigation { display: flex; flex-wrap: wrap; gap: 12px; padding: 12px 0; border-bottom: 1px solid #dce3e7; }
 .vl-product { display: grid; grid-template-columns: minmax(250px, 320px) minmax(0, 1fr); gap: 28px; align-items: start; }
 .vl-library { border-right: 1px solid #dce3e7; padding: 20px 24px 20px 0; min-width: 0; }
 .vl-library h3 { font-size: 18px; font-weight: 650; margin-bottom: 12px; }
@@ -27,7 +27,6 @@
 .vl-workspace input[type=file] { max-width: 100%; }
 .vl-error { color: #8a1e24; background: #fff1f1; border-radius: 6px; padding: 10px; overflow-wrap: anywhere; }
 .vl-notice { background: #eef5fa; padding: 10px; border-radius: 6px; }
-.vl-config { border: 1px solid #dce3e7; border-radius: 8px; padding: 16px; margin: 16px 0; }
 .vl-subtitle-pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
 .vl-subtitle-pair textarea { font: 13px/1.5 ui-monospace, monospace; margin: 8px 0; }
 .vl-settings-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 12px; margin: 14px 0; }
