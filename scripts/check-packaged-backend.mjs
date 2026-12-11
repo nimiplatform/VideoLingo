@@ -50,26 +50,32 @@ try {
   const parsed = await runMediaWorker(root, { operation: 'read-task-sheet', workspace, file: sheet }, AbortSignal.timeout(30000), true);
   assert.equal(parsed.rows[0].videoFile, 'https://www.youtube.com/watch?v=U4aFbyzrTdc');
   assert.equal(parsed.rows[0].targetLanguage, 'French');
-  const media = await readFile(path.resolve('docs/public/videos/demo.mp4'));
-  const sourceServer = createServer((request, response) => {
-    if (request.url !== '/demo.mp4' || !['GET', 'HEAD'].includes(request.method)) { response.writeHead(404); response.end(); return; }
-    response.writeHead(200, { 'Content-Type': 'video/mp4', 'Content-Length': media.length });
-    response.end(request.method === 'HEAD' ? undefined : media);
+  // A URL import cannot stand in for a local file. Verify the refusal before any network request.
+  let requests = 0;
+  const sourceServer = createServer((_request, response) => {
+    requests += 1;
+    response.writeHead(400).end();
   });
   await new Promise(resolve => sourceServer.listen(0, '127.0.0.1', resolve));
-  let importedFile = '';
   try {
-    const imported = await runMediaWorker(root, { operation: 'download-url', workspace,
-      url: `http://127.0.0.1:${sourceServer.address().port}/demo.mp4`, resolution: 'best', proxy: '' }, AbortSignal.timeout(60000), true);
-    importedFile = imported.file;
-    assert.deepEqual(await readFile(imported.file), media);
-    assert.equal(imported.mediaType, 'video/mp4');
-    console.log('Packaged task sheet parser and real loopback media download passed; no AI or external website was used.');
-  } finally { await new Promise(resolve => sourceServer.close(resolve)); }
-  const subClip = path.join(workspace, 'short-clip.mp4');
+    await assert.rejects(
+      runMediaWorker(root, {
+        operation: 'download-url', workspace,
+        url: `http://127.0.0.1:${sourceServer.address().port}/demo.mp4`, resolution: 'best', proxy: '',
+      }, AbortSignal.timeout(30000), true),
+      /Download URL must resolve to a public IP address/,
+    );
+    assert.equal(requests, 0);
+  } finally {
+    await new Promise(resolve => sourceServer.close(resolve));
+  }
+  const importedFile = path.join(workspace, 'demo.mp4');
+  await copyFile(path.resolve('docs/public/videos/demo.mp4'), importedFile);
+  console.log('Packaged task sheet parsing and loopback refusal passed.');
+  await mkdir(path.join(workspace, 'output'), { recursive: true });
+  const subClip = path.join(workspace, 'output', 'source.mp4');
   execFileSync(path.join(root, 'media-bin', process.platform === 'win32' ? 'ffmpeg.exe' : 'ffmpeg'),
     ['-nostdin', '-v', 'error', '-y', '-i', importedFile, '-t', '2', '-c:v', 'libx264', '-an', subClip], { windowsHide: true, env: environment });
-  await mkdir(path.join(workspace, 'output'), { recursive: true });
   await writeFile(path.join(workspace, 'output/src.srt'), '1\n00:00:00,000 --> 00:00:01,800\nHello from packaged VideoLingo.\n', 'utf8');
   await writeFile(path.join(workspace, 'output/trans.srt'), '1\n00:00:00,000 --> 00:00:01,800\nHola desde VideoLingo.\n', 'utf8');
   const rendered = await runMediaWorker(root, { operation: 'render-subtitles', workspace, source: subClip,
