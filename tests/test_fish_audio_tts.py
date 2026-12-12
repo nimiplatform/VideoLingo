@@ -177,22 +177,24 @@ def test_incomplete_settings_are_an_error_without_a_request(monkeypatch, tmp_pat
     assert service.calls == [] and not audio.exists()
 
 
-def test_dubbing_uses_the_backend_for_the_method_fish_audio(monkeypatch, tmp_path):
+def test_dubbing_forwards_the_selected_preset_and_matching_line_to_the_host(monkeypatch, tmp_path):
+    from unittest.mock import patch
+    from core.nimi_bridge import NimiRequestError
     from core.tts_backend import tts_main
 
-    sent = []
-
-    def speak(text, save_as, number, task_df):
-        sent.append((text, number))
-        AudioSegment.silent(duration=500).export(save_as, format="wav")
-
-    monkeypatch.setattr(tts_main, "load_key", lambda key: "fish_audio")
-    monkeypatch.setattr(tts_main, "fish_audio_tts", speak)
-    monkeypatch.setattr(tts_main, "get_audio_duration", lambda path: 0.5)
-
-    tts_main.tts_main("你好世界", str(tmp_path / "7.wav"), 7, None)
-
-    assert sent == [("你好世界", 7)]
+    settings = {"voice_kind": "preset", "voice_id": "selected-voice", "language": "zh"}
+    monkeypatch.setattr(tts_main, "load_key", lambda key: settings)
+    lines = pd.DataFrame({"number": [4, 7], "origin": ["Earlier line", "Hello world"]})
+    audio = tmp_path / "7.wav"
+    with patch.object(tts_main, "request_model", side_effect=NimiRequestError({"message": "Denied"})) as send:
+        with pytest.raises(NimiRequestError, match="Denied"):
+            tts_main.tts_main("你好世界", str(audio), 7, lines)
+    send.assert_called_once_with("speech", {
+        "text": "你好世界", "outputPath": str(audio.resolve()), "language": "zh",
+        "voiceKind": "preset", "voiceId": "selected-voice",
+        "referencePath": None, "referenceText": "Hello world",
+    })
+    assert not audio.exists()
 
 
 def test_fish_audio_is_a_provider_with_its_own_key():

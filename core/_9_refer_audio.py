@@ -1,5 +1,7 @@
 import os
 from importlib.util import find_spec
+from pathlib import Path
+from tempfile import NamedTemporaryFile
 import pandas as pd
 from rich.console import Console
 from rich.panel import Panel
@@ -38,6 +40,17 @@ def extract_audio(reader, sr, start_time, end_time, out_file):
 
 
 def extract_refer_audio_main():
+    directory = Path(_AUDIO_REFERS_DIR)
+    directory.mkdir(parents=True, exist_ok=True)
+    tasks = pd.read_excel(_8_1_AUDIO_TASK)
+    pending = []
+    for _, row in tasks.iterrows():
+        target = directory / f"{int(row['number'])}.wav"
+        if not target.is_file():
+            pending.append((row, target))
+    if not pending:
+        return
+
     if os.path.isfile(_VOCAL_AUDIO_FILE):
         reference_audio = _VOCAL_AUDIO_FILE
     elif load_key_or('nimi_tts', None) is not None:
@@ -54,24 +67,22 @@ def extract_refer_audio_main():
         ))
         reference_audio = _RAW_AUDIO_FILE
 
-    if os.path.exists(os.path.join(_AUDIO_REFERS_DIR, '1.wav')):
-        rprint(Panel("Reference audio already exists, skipping extraction", title="Info", border_style="blue"))
-        return
-
-    os.makedirs(_AUDIO_REFERS_DIR, exist_ok=True)
-    df = pd.read_excel(_8_1_AUDIO_TASK)
-
     with Progress(
         SpinnerColumn(),
         TextColumn("[progress.description]{task.description}"),
         BarColumn(),
         TextColumn("[progress.percentage]{task.percentage:>3.0f}%"),
     ) as progress, sf.SoundFile(reference_audio) as reader:
-        task = progress.add_task("Extracting audio segments...", total=len(df))
-
-        for _, row in df.iterrows():
-            out_file = os.path.join(_AUDIO_REFERS_DIR, f"{row['number']}.wav")
-            extract_audio(reader, reader.samplerate, row['start_time'], row['end_time'], out_file)
+        task = progress.add_task("Extracting audio segments...", total=len(pending))
+        for row, target in pending:
+            # A completed filename is the resume marker. Publish it only after the WAV is closed.
+            with NamedTemporaryFile(dir=directory, suffix=".wav", delete=False) as tmp:
+                partial = Path(tmp.name)
+            try:
+                extract_audio(reader, reader.samplerate, row['start_time'], row['end_time'], partial)
+                partial.replace(target)
+            finally:
+                partial.unlink(missing_ok=True)
             progress.update(task, advance=1)
 
     rprint(Panel(f"Audio segments saved to {_AUDIO_REFERS_DIR}", title="Success", border_style="green"))

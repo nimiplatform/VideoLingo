@@ -8,6 +8,20 @@ class NimiResultTests(unittest.TestCase):
                 "words": [{"text": "Sometimes", "startSeconds": 0, "endSeconds": 0.56},
                           {"text": "you", "startSeconds": 0.96, "endSeconds": 1.2}]}
 
+    def test_explicit_and_detected_languages_reach_the_analysis_request_unchanged(self):
+        from unittest.mock import patch
+        from core.nimi_annotation import NimiLanguageAnalysis
+
+        for code in ("ko", "th", "ar", "pt", "yue", "fil"):
+            with self.subTest(code=code):
+                result = {**self.result(), "language": code}
+                segment = transcript_to_segment(result, 0, 2, source_language_hint=code)
+                language = source_language_for_business("", [segment["language"]])
+                with patch("core.nimi_annotation.request_model", side_effect=RuntimeError("offline")) as request:
+                    with self.assertRaisesRegex(RuntimeError, "offline"):
+                        NimiLanguageAnalysis(language)(segment["text"])
+                    request.assert_called_once_with("annotate", {"language": code, "texts": [result["text"]]})
+
     def test_source_offset_is_added_once_and_pause_retained(self):
         segment = transcript_to_segment(self.result(), 12.5, 2)
         self.assertEqual(segment["words"][0]["start"], 12.5)

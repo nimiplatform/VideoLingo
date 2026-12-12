@@ -656,6 +656,11 @@ def test_homepage():
     assert not app.exception
 
 
+def _standalone_sidebar():
+    from core.st_utils.sidebar_setting import page_setting
+    page_setting()
+
+
 def test_mai_sidebar_adds_credentials_to_an_older_config(monkeypatch, tmp_path):
     from streamlit.testing.v1 import AppTest
     from core.utils import config_utils
@@ -668,7 +673,7 @@ def test_mai_sidebar_adds_credentials_to_an_older_config(monkeypatch, tmp_path):
         config_utils.yaml.dump(data, output)
     monkeypatch.setattr(config_utils, 'CONFIG_PATH', str(config))
 
-    app = AppTest.from_file(ROOT / 'st.py', default_timeout=60).run()
+    app = AppTest.from_function(_standalone_sidebar, default_timeout=60).run()
     runtime = next(item for item in app.selectbox if item.value == 'local')
     app = runtime.set_value('mai').run()
     assert not app.exception
@@ -692,7 +697,7 @@ def test_mai_sidebar_switches_to_openrouter_on_older_config(monkeypatch, tmp_pat
         config_utils.yaml.dump(data, output)
     monkeypatch.setattr(config_utils, 'CONFIG_PATH', str(config))
 
-    app = AppTest.from_file(ROOT / 'st.py', default_timeout=60).run()
+    app = AppTest.from_function(_standalone_sidebar, default_timeout=60).run()
     runtime = next(item for item in app.selectbox if item.value == 'local')
     app = runtime.set_value('mai').run()
     assert not app.exception
@@ -709,31 +714,26 @@ def test_mai_sidebar_switches_to_openrouter_on_older_config(monkeypatch, tmp_pat
 
 
 
-def test_restoring_the_subtitle_lengths_resets_an_older_config(monkeypatch, tmp_path):
-    from streamlit.testing.v1 import AppTest
+def test_reset_subtitle_lengths_replace_the_previous_worker_settings(monkeypatch, tmp_path):
+    from core.translation_task import translate_subtitles
     from core.utils import config_utils
 
-    config = tmp_path / 'config.yaml'
-    data = config_utils.yaml.load((ROOT / 'config.yaml').read_text(encoding='utf-8'))
-    data['max_split_length'] = 25
-    data['subtitle']['max_length'] = 75  # the old defaults, made for counted characters
-    data['subtitle']['target_multiplier'] = 1.2
-    with config.open('w', encoding='utf-8') as output:
-        config_utils.yaml.dump(data, output)
-    monkeypatch.setattr(config_utils, 'CONFIG_PATH', str(config))
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "config.yaml").write_text(
+        "max_split_length: 25\nsubtitle: {max_length: 75, target_multiplier: 1.2}\n", encoding="utf-8",
+    )
+    # A completed project loads the new settings without issuing model requests.
+    translate_subtitles({
+        "operation": "translate-subtitles", "sourceLanguage": "en",
+        "businessSettings": {"max_split_length": 20, "subtitle": {"max_length": 80, "target_multiplier": 1.0},
+                             "speed_factor": {"min": 1, "accept": 1.2, "max": 1.4},
+                             "translation_style": "Short sentences"},
+        "completedSteps": ["meaning", "terminology", "translation", "subtitle-splitting", "timestamps"],
+    }, tmp_path)
+    assert config_utils.load_key("max_split_length") == 20
+    assert config_utils.load_key("subtitle") == {"max_length": 80, "target_multiplier": 1.0}
+    assert config_utils.load_key("translation_style") == "Short sentences"
 
-    def page():
-        import st as app_page
-        app_page._subtitle_length_controls()  # shown once a video is in, before its subtitles are made
-
-    app = AppTest.from_function(page, default_timeout=60).run()
-    app = app.button(key='restore_subtitle_length_defaults').click().run()
-    assert not app.exception
-    saved = config_utils.yaml.load(config.read_text(encoding='utf-8'))
-    assert saved['max_split_length'] == 20
-    assert saved['subtitle']['max_length'] == 80
-    assert saved['subtitle']['target_multiplier'] == 1.0
-    assert [box.value for box in app.number_input] == [20, 80]  # and the inputs show them
 
 def test_fractional_tts_durations(monkeypatch):
     import pandas as pd

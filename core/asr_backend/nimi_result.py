@@ -1,8 +1,12 @@
 """Translate the delivered Nimi transcript into VideoLingo's actual word table."""
+import json
 import math
+from pathlib import Path
 
 
-SUPPORTED_LANGUAGES = {"en", "es", "fr", "de", "it", "ru", "zh", "ja"}
+SUPPORTED_LANGUAGES = frozenset(json.loads(
+    (Path(__file__).resolve().parents[1] / "source-languages.json").read_text(encoding="utf-8")
+))
 
 
 def transcript_to_segment(transcript, offset_seconds, duration_seconds, source_language_hint=''):

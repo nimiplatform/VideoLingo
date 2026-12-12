@@ -15,7 +15,7 @@ import { extractNimiErrorFields } from '@nimiplatform/sdk/types';
 import { isMissingJob, retainedJob } from './job-recovery.js';
 import { currentSubtitleRevision, subtitleFiles, subtitleKey, subtitleIssues, subtitleOutputs, SUBTITLE_FILES, SUBTITLE_LIMIT, type SubtitleReview, type SubtitleSaveInput } from './subtitles.js';
 import { projectModels } from './ai-slots.js';
-import { businessSettings, DEFAULT_BUSINESS_SETTINGS, LEGACY_DEFAULT_BUSINESS_SETTINGS, pythonBusinessSettings, translationSettings, validateBusinessSettings, type BusinessSettings } from './business-settings.js';
+import { businessSettings, DEFAULT_BUSINESS_SETTINGS, LEGACY_DEFAULT_BUSINESS_SETTINGS, pythonBusinessSettings, translationSettings, validateBusinessSettings, validSourceLanguage, type BusinessSettings } from './business-settings.js';
 
 type Services = { storage: NimiLocalAppClient['storage']; aiConfig: Pick<NimiLocalAppClient['aiConfig'], 'get'>; ai: Pick<NimiLocalAppAIConsumptionClient, 'scenarioJobs' | 'text' | 'artifacts'> };
 type Activity = { runId: string; epoch: number; abort: AbortController; pause: boolean; runtimeJobId?: string; done?: Promise<void> };
@@ -535,7 +535,7 @@ export class Projects {
   async start(id: string, languageHint: string, owner?: string, runSettings?: BusinessSettings): Promise<VideoLingoProject> {
     this.assertOwner(id, owner);
     projectId(id);
-    if (!['', 'en', 'zh', 'ja', 'fr', 'de', 'it', 'ru', 'es'].includes(languageHint)) throw new Error('Unsupported source language');
+    if (!validSourceLanguage(languageHint)) throw new Error('Unsupported source language');
     return this.serial(async () => {
       this.assertOwner(id, owner);
       if (this.activities.has(id)) return this.get(id);

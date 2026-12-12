@@ -7,14 +7,14 @@ import { dubbingSettingsFor, validateDubbingInput } from '../src-electron/dubbin
 import { translator } from './localization.js';
 import React, { useEffect, useRef, useState } from 'react';
 import { Button, StatusBadge } from '@nimiplatform/kit/ui';
-import { errorText, isWorking, sourceLanguageFor, type DubbingInput, type TaskSheetRow, type PreviewInput, type TranslationInput, type VideoLingoProject } from '../src-electron/project-types.js';
+import { errorText, isWorking, sourceLanguageFor, type DubbingInput, type TaskSheetRow, type PreviewInput, type VideoLingoProject } from '../src-electron/project-types.js';
 import { hostReadFailure } from './startup-access.js';
 import { BatchPanel } from './batch-panel.js';
 import { SubtitleReviewPanel } from './subtitle-review.js';
 import { DownloadPanel } from './download-panel.js';
 import { ProcessingSettings } from './processing-settings.js';
 import { WorkflowStatus } from './workflow-status.js';
-import { businessSettings, validateBusinessSettings, type BusinessSettings } from '../src-electron/business-settings.js';
+import { businessSettings, translationInput, type BusinessSettings } from '../src-electron/business-settings.js';
 import type { Batch } from '../src-electron/batches.js';
 import { subtitleKey } from '../src-electron/subtitles.js';
 import './styles.css';
@@ -66,7 +66,6 @@ function DubbingPanel({ project, locale, disabled, run, cancel, dub, download, s
       sourceLanguage: sourceLanguageFor(project) || 'en', reflect: true, language: '', voiceKind, voiceId, referenceAssetPath: referencePath || undefined, referenceText })}>
       {t('Generate voice preview', '生成声音预览')}</Button>
       <Button tone="secondary" disabled={!previewWorking && !(preview?.runtimeJobId && preview.state !== 'completed' && preview.state !== 'canceled')} onClick={() => void cancel()}>{t('Cancel preview', '取消预览')}</Button></div>
-    {error && <p className="vl-error" role="alert">{error}</p>}
     {preview && <p role="status">{t('Preview', '预览')}：{({ running: t('Running', '运行中'), completed: t('Completed', '完成'), failed: t('Failed', '失败'), canceled: t('Canceled', '已取消'), interrupted: t('Interrupted', '已中断') })[preview.state]}</p>}
     {preview?.error && <p className="vl-error" role="alert">{preview.error}</p>}
     {preview?.voiceAssetId && <p>{t('Saved voice', '已保存音色')}：{preview.voiceAssetId}</p>}
@@ -95,33 +94,14 @@ function DubbingVideo({ assetPath, label = 'Dubbed video' }: { assetPath: string
 }
 
 function TranslationPanel({ project, locale, disabled, run, cancel, download }: {
-  project: VideoLingoProject; locale: string; disabled: boolean; run: (input: TranslationInput) => Promise<void>;
+  project: VideoLingoProject; locale: string; disabled: boolean; run: () => Promise<void>;
   cancel: () => Promise<void>; download: (assetPath: string) => Promise<void>;
 }) {
-  const platform = useVideoLingoPlatform();
   const t = translator(locale);
-  const [target, setTarget] = useWorkspaceDraft(`translation-target/${project.id}`, () => project.translation?.input.targetLanguage || '简体中文');
-  const [reflect, setReflect] = useWorkspaceDraft(`translation-reflect/${project.id}`, () => project.translation?.input.reflect ?? true);
-  const [terms, setTerms] = useWorkspaceDraft(`translation-terms/${project.id}`, () => project.translation?.input.customTermsAssetPath || '');
-  const [uploading, setUploading] = useState(false);
-  const [error, setError] = useState('');
   const stage = project.translation;
   return <section className="vl-section"><h3>{t('Translate and make subtitles', '翻译与制作字幕')}</h3>
-    <div className="vl-row"><label>{t('Translation target', '翻译目标语言')} <input aria-label="translation-target" value={target} disabled={disabled} onChange={event => setTarget(event.target.value)} /></label>
-    <label><input type="checkbox" checked={reflect} disabled={disabled} onChange={event => setReflect(event.target.checked)} />{t('Reflect and polish the faithful translation', '在忠实翻译后反思润色')}</label></div>
-    <p>{t('Optional terminology workbook: source, target and note columns. Otherwise the original bundled glossary is used.', '可选术语表：源文、译文、备注三列。未上传时使用原项目附带的术语表。')}</p>
-    <WorkspaceFileInput inputKey={`translation-terms/${project.id}`} pickerLabel={t('Choose terminology workbook', '选择术语表')} aria-label={t('Terminology workbook', '术语表')} accept=".xlsx" disabled={disabled || uploading} onFiles={files => {
-      const file = files[0]; if (!file) return;
-      setUploading(true); setError('');
-      void (async () => {
-        if (!file.size || file.size > 5 * 1024 ** 2 || !file.name.toLowerCase().endsWith('.xlsx')) throw new Error('Choose an XLSX terminology workbook up to 5 MiB');
-        const assetPath = `projects/${project.id}/terms/${crypto.randomUUID()}.xlsx`;
-        await platform.storage.assets.write({ relativePath: assetPath, body: file, size: file.size, mediaType: file.type }); setTerms(assetPath);
-      })().catch(error => setError(errorText(error))).finally(() => setUploading(false));
-    }} />
-    <div className="vl-row"><Button disabled={disabled || uploading || project.nlp?.state !== 'completed'} onClick={() => void run({ targetLanguage: target, reflect, ...(terms ? { customTermsAssetPath: terms } : {}) })}>{t('Run or resume translation', '运行或恢复翻译')}</Button>
+    <div className="vl-row"><Button disabled={disabled || project.nlp?.state !== 'completed'} onClick={() => void run()}>{t('Run or resume translation', '运行或恢复翻译')}</Button>
       <Button tone="secondary" disabled={project.state !== 'translating' && !stage?.runtimeJobId} onClick={() => void cancel()}>{t('Stop translation', '停止翻译')}</Button></div>
-    {error && <p role="alert">{error}</p>}
     {stage && <p role="status">{t('Translation', '翻译')}：{stage.state} · {stage.completedSteps.length} / 5 · {stage.step || ''}</p>}
     {stage?.error && <p className="vl-error" role="alert">{stage.error}</p>}
     {stage?.files['output/gpt_log/error.json'] && <Button tone="secondary" onClick={() => void download(stage.files['output/gpt_log/error.json']!)}>{t('Export request error details', '导出请求错误详情')}</Button>}
@@ -183,8 +163,8 @@ export function Workspace({ locale, connected = true }: { locale: string; connec
 
   const [page, setPage] = useWorkspaceDraft<'project' | 'batch'>('workspace-page', () => 'project');
   const [referenceBusy, setReferenceBusy] = useState(false);
+  const [settingsBusy, setSettingsBusy] = useState(false);
 
-  const [languageHint, setLanguageHint] = useState('');
   const [rememberedProject,setRememberedProject] = useWorkspaceDraft('workspace-project', () => '');
   const selectedId = useRef(rememberedProject);
   const restoringSelection = useRef(platform.drafts?.read('workspace-project') !== undefined);
@@ -193,7 +173,7 @@ export function Workspace({ locale, connected = true }: { locale: string; connec
 
   const choose = (value: VideoLingoProject | null) => {
     selectedId.current = value?.id || ''; setRememberedProject(selectedId.current);
-    setProject(value); setSettingsDraft(value ? businessSettings(value) : null); setWorkflowRunning(false); setLanguageHint(value?.languageHint || ''); setError(''); setNotice('');
+    setProject(value); setSettingsDraft(value ? businessSettings(value) : null); setWorkflowRunning(false); setError(''); setNotice('');
   };
   const load = async () => {
     accessRead.current?.abort();
@@ -272,6 +252,11 @@ export function Workspace({ locale, connected = true }: { locale: string; connec
     const created = await command<VideoLingoProject>('project.create', { title: file.name });
     setProjects(previous => [created, ...previous]); return importInto(created, file);
   };
+  const saveSettings = async (current: VideoLingoProject, settings = settingsDraft || businessSettings(current)) => {
+    const saved = await command<VideoLingoProject>('project.update-settings', { projectId: current.id, settings });
+    if (selectedId.current === current.id) setProject(saved);
+    return settings;
+  };
   const task = async (action: 'transcribe' | 'pause' | 'cancel') => {
     if (!project) return;
     const id = project.id;
@@ -279,7 +264,10 @@ export function Workspace({ locale, connected = true }: { locale: string; connec
     if (workflowRunning && project.workflowId && action !== 'transcribe') {
       await command(`batch.${action === 'pause' ? 'pause' : 'stop'}`, { batchId: project.workflowId });
       value = await command<VideoLingoProject>('project.get', { projectId: id });
-    } else value = await command<VideoLingoProject>(`project.${action}`, { projectId: id, languageHint });
+    } else if (action === 'transcribe') {
+      const settings = await saveSettings(project);
+      value = await command<VideoLingoProject>('project.transcribe', { projectId: id, languageHint: settings.sourceLanguage });
+    } else value = await command<VideoLingoProject>(`project.${action}`, { projectId: id });
     if (selectedId.current === id) setProject(value);
     if (action === 'pause') setNotice(t('The task will pause after the current audio chunk finishes.', '当前音频片段完成后暂停。'));
     if (action === 'cancel') setNotice(t('Cancellation requested.', '已请求停止。'));
@@ -294,7 +282,7 @@ export function Workspace({ locale, connected = true }: { locale: string; connec
     setProjects(previous => previous.map(item => item.id === value.id ? value : item));
     if (selectedId.current === value.id) choose(value);
   };
-  const working = referenceBusy || workflowRunning || (project ? isWorking(project.state) || project.mediaPreview?.state === 'preparing' : false);
+  const working = settingsBusy || referenceBusy || workflowRunning || (project ? isWorking(project.state) || project.mediaPreview?.state === 'preparing' : false);
   const editable = !!project && !project.archivedAt && !project.cleanupPending;
   const separationWorking = project ? ['separating', 'receiving'].includes(project.state) : false;
   const transcriptionWorking = project ? ['preparing', 'transcribing', 'saving'].includes(project.state) : false;
@@ -356,8 +344,8 @@ export function Workspace({ locale, connected = true }: { locale: string; connec
         setProjects(previous => [value, ...previous]); choose(value); setTitle('');
       })}>{t('Create project', '创建项目')}</Button></div>
       <Button tone="secondary" disabled={busy || working} onClick={() => { choose(null); setShowArchived(false); }}>{t('New media task', '新媒体任务')}</Button>
-      {project && <ProcessingSettings key={`settings-${project.id}`} project={project} locale={locale} disabled={working || busy || !bound || !editable} onDraft={setSettingsDraft}
-        save={async settings => { const id = project.id; const value = await command<VideoLingoProject>('project.update-settings', { projectId: id, settings }); if (selectedId.current === id) setProject(value); }}
+      {project && <ProcessingSettings key={`settings-${project.id}`} project={project} locale={locale} disabled={working || busy || !bound || !editable} onDraft={setSettingsDraft} onBusy={setSettingsBusy}
+        save={async settings => { await saveSettings(project, settings); }}
         uploadTerms={async file => {
           if (!file.size || file.size > 5 * 1024 ** 2 || !file.name.toLowerCase().endsWith('.xlsx')) throw new Error('Choose an XLSX terminology file up to 5 MiB');
           const assetPath = `projects/${project.id}/terms/${crypto.randomUUID()}.xlsx`;
@@ -416,7 +404,7 @@ export function Workspace({ locale, connected = true }: { locale: string; connec
         <p>{t('Recognition, sentence splitting, translation and timestamp alignment run in order. If enabled, subtitles are then burned into the video.', '按顺序完成识别、分句、翻译和时间对齐；启用烧录时接着生成字幕视频。')}</p>
         <Button disabled={!bound || busy || working || !project.source || !editable} onClick={() => void perform(async () => {
           const id = project.id;
-          await command('project.update-settings', { projectId: id, settings: validateBusinessSettings(settingsDraft || businessSettings(project)) });
+          await saveSettings(project);
           await command<Batch>('project.run-subtitles', { projectId: id });
           const value = await command<VideoLingoProject>('project.get', { projectId: id }); if (selectedId.current === id) setProject(value);
         })}>{t('Start subtitle processing', '开始字幕处理')}</Button>
@@ -428,9 +416,6 @@ export function Workspace({ locale, connected = true }: { locale: string; connec
       <details><summary>{t('Individual processing steps and details', '分步处理与详情')}</summary>
       <section className="vl-section"><h3>{t('b. Recognize speech', 'b. 识别语音')}</h3>
         <div className="vl-row"><StatusBadge>{separationWorking || ['voice-preview', 'translating-preview'].includes(project.state) ? (project.transcript ? labels.transcribed : labels.ready) : labels[project.state] || project.state}</StatusBadge>
-          <label>{t('Source language', '原文语言')} <select value={languageHint} disabled={working || !editable} onChange={event => setLanguageHint(event.target.value)}>
-            <option value="">{t('Auto detect', '自动识别')}</option>{['en', 'zh', 'ja', 'fr', 'de', 'it', 'ru', 'es'].map(code => <option key={code} value={code}>{code}</option>)}
-          </select></label>
         </div>
         {project.chunks.length > 0 && <p>{t('Audio chunks completed', '已完成音频片段')} {project.currentChunk} / {project.chunks.length}</p>}
         <div className="vl-row"><Button disabled={!project.source || busy || working || !bound || !editable} onClick={() => void perform(() => task('transcribe'))}>
@@ -464,7 +449,7 @@ export function Workspace({ locale, connected = true }: { locale: string; connec
         </>}
       </section>
       <section className="vl-section"><h3>{t('d. Translate subtitles and dub video', 'd. 翻译字幕与视频配音')}</h3>
-        <p>{t('Analyze the source language and apply the original subtitle splitting rules. Translation and dubbing follow this step.', '分析原文语言并应用原有字幕分句规则，翻译及配音接在此步骤之后。')}</p>
+        <p>{t('Check the sentence breaks before translating. The translation uses the language, style and glossary in Subtitle settings.', '先检查分句，再按字幕设置中的语言、风格和术语表翻译。')}</p>
         <div className="vl-row"><Button disabled={!project.transcript || busy || working || !bound || !editable} onClick={() => void perform(async () => {
           const id = project.id; const value = await command<VideoLingoProject>('project.split-nlp', { projectId: id });
           if (selectedId.current === id) setProject(value);
@@ -478,7 +463,12 @@ export function Workspace({ locale, connected = true }: { locale: string; connec
       <TranslationPanel key={`translation-${project.id}`} project={project} locale={locale} disabled={working || busy || !bound || !editable}
         cancel={() => perform(() => task('cancel'))}
         download={assetPath => perform(() => download(assetPath))}
-        run={input => perform(async () => { const id = project.id; const value = await command<VideoLingoProject>('project.translate', { projectId: id, input }); if (selectedId.current === id) setProject(value); })} />
+        run={() => perform(async () => {
+          const id = project.id;
+          const input = translationInput(await saveSettings(project));
+          const value = await command<VideoLingoProject>('project.translate', { projectId: id, input });
+          if (selectedId.current === id) setProject(value);
+        })} />
       </details>
       {project.translation?.state === 'completed' && <details><summary>{t('Proofread and export subtitles', '校对与导出字幕')}</summary><SubtitleReviewPanel key={`review-${project.id}-${project.translation.key}`} project={project} locale={locale} disabled={working || busy || !bound}
         saved={value => { if (selectedId.current === value.id) setProject(value); }} download={assetPath => perform(() => download(assetPath))} /></details>}
@@ -490,7 +480,7 @@ export function Workspace({ locale, connected = true }: { locale: string; connec
         save={input => perform(async () => { const value = await command<VideoLingoProject>('project.update-dubbing-settings', { projectId: project.id, input }); if (selectedId.current === value.id) setProject(value); })} locale={locale} disabled={working || busy || !bound || !editable}
         download={assetPath => perform(() => download(assetPath))}
         dub={input => perform(async () => { const id = project.id;
-          await command('project.update-settings', { projectId: id, settings: validateBusinessSettings(settingsDraft || businessSettings(project)) });
+          await saveSettings(project);
           await command('project.update-dubbing-settings', { projectId: id, input });
           await command<Batch>('project.run-dubbing', { projectId: id, input });
           const value = await command<VideoLingoProject>('project.get', { projectId: id }); if (selectedId.current === id) setProject(value); })}

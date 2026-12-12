@@ -166,8 +166,8 @@ class LocalBackendTests(unittest.TestCase):
         self.assertEqual(identity["backend"], "whisperx")
 
     def test_forced_wrong_language_fails_through_the_real_qwen_backend(self):
-        # The "still degenerate" branch end to end: real qwen_asr_local.transcribe_audio with only
-        # the model session faked, reached from _2_asr.transcribe; nothing is written or cached.
+        # The signal and both model outputs are fixtures. Run the original windowing,
+        # mismatch detection and persistence guard without loading ASR or VAD weights.
         import contextlib
         import numpy as np
         audio = np.linspace(0, 1, 120 * qwen_asr_local.SAMPLE_RATE, dtype=np.float32)
@@ -177,7 +177,8 @@ class LocalBackendTests(unittest.TestCase):
             yield lambda clip, language, max_tokens=None: (("Chinese,English", "我们今天开一个meeting然后presentation要准备好客户那边说要double check一下细节" * 2)
                                           if language is None else (language, "Yeah, yeah, yeah."))
         keys = {"whisper.language": "en", "model_dir": "_model_cache"}
-        with patch.object(qwen_asr_local, "asr_session", session), patch.object(
+        with patch("core.asr_backend.speech_edges._speech_regions", return_value=[{"start": 0, "end": len(audio)}]), \
+                patch.object(qwen_asr_local, "asr_session", session), patch.object(
             qwen_asr_local, "load_audio_segment", return_value=audio
         ), patch.object(qwen_asr_local, "load_key", side_effect=keys.__getitem__), patch.object(
             qwen_asr_local, "model_size", return_value="1.7b"

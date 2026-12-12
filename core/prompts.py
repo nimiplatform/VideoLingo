@@ -28,8 +28,7 @@ Split the given subtitle text into **{num_parts}** parts, each less than **{word
 {sentence}
 </split_this_sentence>
 
-## Output in only JSON format and no other text
-```json
+Return one JSON object using this structure. Omit Markdown fences and any text outside the object.
 {{
     "analysis": "Brief description of sentence structure, complexity, and key splitting challenges",
     "split1": "First splitting approach with [br] tags at split positions",
@@ -37,9 +36,7 @@ Split the given subtitle text into **{num_parts}** parts, each less than **{word
     "assess": "Comparison of both approaches highlighting their strengths and weaknesses",
     "choice": "1 or 2"
 }}
-```
 
-Note: Start you answer with ```json and end with ```, do not add any other text.
 """.strip()
     return split_prompt
 
@@ -89,7 +86,7 @@ Steps:
 {source_content}
 </text>
 
-## Output in only JSON format and no other text
+Return one JSON object using this structure. Omit Markdown fences and any text outside the object.
 {{
   "theme": "Two-sentence video summary",
   "terms": [
@@ -97,8 +94,7 @@ Steps:
       "src": "{src_lang} term",
       "tgt": "{tgt_lang} translation or original", 
       "note": "Brief explanation"
-    }},
-    ...
+    }}
   ]
 }}  
 
@@ -119,27 +115,23 @@ Steps:
   ]
 }}
 
-Note: Start you answer with ```json and end with ```, do not add any other text.
 """.strip()
     return summary_prompt
 
 ## ================================================================
 # @ step5_translate.py & translate_lines.py
 def generate_shared_prompt(previous_content_prompt, after_content_prompt, summary_prompt, things_to_note_prompt):
-    return f'''### Context Information
-<previous_content>
-{previous_content_prompt}
-</previous_content>
+    context = []
+    if previous_content_prompt:
+        context.append(f"<previous_content>\n{previous_content_prompt}\n</previous_content>")
+    if after_content_prompt:
+        context.append(f"<subsequent_content>\n{after_content_prompt}\n</subsequent_content>")
+    if summary_prompt:
+        context.append(f"### Content Summary\n{summary_prompt}")
+    if things_to_note_prompt:
+        context.append(f"### Points to Note\n{things_to_note_prompt}")
+    return "\n\n".join(context)
 
-<subsequent_content>
-{after_content_prompt}
-</subsequent_content>
-
-### Content Summary
-{summary_prompt}
-
-### Points to Note
-{things_to_note_prompt}'''
 
 def get_translation_style_prompt():
     """The style the user asks for, as a section of the translation prompt; empty without one."""
@@ -168,97 +160,51 @@ def get_prompt_faithfulness(lines, shared_prompt):
 
     src_language = get_source_language()
     prompt_faithfulness = f'''
-## Role
-You are a professional Netflix subtitle translator, fluent in both {src_language} and {TARGET_LANGUAGE}, as well as their respective cultures. 
-Your expertise lies in accurately understanding the semantics and structure of the original {src_language} text and faithfully translating it into {TARGET_LANGUAGE} while preserving the original meaning.
-
-## Task
-We have a segment of original {src_language} subtitles that need to be directly translated into {TARGET_LANGUAGE}. These subtitles come from a specific context and may contain specific themes and terminology.
-
-1. Translate the original {src_language} subtitles into {TARGET_LANGUAGE} line by line
-2. Ensure the translation is faithful to the original, accurately conveying the original meaning
-3. Consider the context and professional terminology
+Translate each {src_language} subtitle into {TARGET_LANGUAGE}. Preserve names, numbers, meaning and line order.
 
 {shared_prompt}
 
 {style_prompt}<translation_principles>
-1. Faithful to the original: Accurately convey the content and meaning of the original text, without arbitrarily changing, adding, or omitting content.
-2. Accurate terminology: Use professional terms correctly and maintain consistency in terminology.
-3. Understand the context: Fully comprehend and reflect the background and contextual relationships of the text.
+Use the surrounding subtitles for context and the supplied terminology for consistency.
+Copy each source line exactly into "origin". Put its translation in "direct".
 </translation_principles>
 
-## INPUT
 <subtitles>
 {lines}
 </subtitles>
 
-## Output in only JSON format and no other text
-```json
+Return one JSON object using this structure. Omit Markdown fences and any text outside the object.
 {json_format}
-```
-
-Note: Start you answer with ```json and end with ```, do not add any other text.
 '''
     return prompt_faithfulness.strip()
 
 
 def get_prompt_expressiveness(faithfulness_result, lines, shared_prompt):
-    TARGET_LANGUAGE = load_key("target_language")
-    json_format = {
-        key: {
-            "origin": value["origin"],
-            "direct": value["direct"],
-            "reflect": "your reflection on direct translation",
-            "free": "your free translation"
-        }
-        for key, value in faithfulness_result.items()
-    }
-    json_format = json.dumps(json_format, indent=2, ensure_ascii=False)
-
-    src_language = get_source_language()
+    target_language = load_key("target_language")
+    direct = {key: value["direct"] for key, value in faithfulness_result.items()}
+    output = {key: {"free": "Revised subtitle"} for key in direct}
     style_prompt = get_translation_style_prompt()
     prompt_expressiveness = f'''
-## Role
-You are a professional Netflix subtitle translator and language consultant.
-Your expertise lies not only in accurately understanding the original {src_language} but also in optimizing the {TARGET_LANGUAGE} translation to better suit the target language's expression habits and cultural background.
-
-## Task
-We already have a direct translation version of the original {src_language} subtitles.
-Your task is to reflect on and improve these direct translations to create more natural and fluent {TARGET_LANGUAGE} subtitles.
-
-1. Analyze the direct translation results line by line, pointing out existing issues
-2. Provide detailed modification suggestions
-3. Perform free translation based on your analysis
-4. Do not add comments or explanations in the translation, as the subtitles are for the audience to read
-5. Do not leave empty lines in the free translation, as the subtitles are for the audience to read
+Edit these {target_language} subtitles for natural speech and easy reading.
 
 {shared_prompt}
 
 {style_prompt}<Translation Analysis Steps>
-Please use a two-step thinking process to handle the text line by line:
-
-1. Direct Translation Reflection:
-   - Evaluate language fluency
-   - Check if the language style is consistent with the original text
-   - Check the conciseness of the subtitles, point out where the translation is too wordy
-
-2. {TARGET_LANGUAGE} Free Translation:
-   - Aim for contextual smoothness and naturalness, conforming to {TARGET_LANGUAGE} expression habits
-   - Ensure it's easy for {TARGET_LANGUAGE} audience to understand and accept
-   - Adapt the language style to match the theme (e.g., use casual language for tutorials, professional terminology for technical content, formal language for documentaries)
+Check each translation against its source. Preserve meaning, tone, names and numbers.
+Keep each line concise. Return one nonempty "free" string for every numbered line.
+Keep the same numbering and omit commentary.
 </Translation Analysis Steps>
-   
-## INPUT
+
 <subtitles>
 {lines}
 </subtitles>
 
-## Output in only JSON format and no other text
-```json
-{json_format}
-```
+<translations>
+{json.dumps(direct, ensure_ascii=False)}
+</translations>
 
-Note: Start you answer with ```json and end with ```, do not add any other text.
+Return one JSON object using this structure. Omit Markdown fences and any text outside the object.
+{json.dumps(output, ensure_ascii=False)}
 '''
     return prompt_expressiveness.strip()
 
@@ -299,17 +245,14 @@ Your task is to create the best splitting scheme for the {targ_lang} subtitles b
 Pre-processed {src_lang} Subtitles ([br] indicates split points): {src_part}
 </subtitles>
 
-## Output in only JSON format and no other text
-```json
+Return one JSON object using this structure. Omit Markdown fences and any text outside the object.
 {{
     "analysis": "Brief analysis of word order, structure, and semantic correspondence between two subtitles",
     "align": [
         {align_parts_json}
     ]
 }}
-```
 
-Note: Start you answer with ```json and end with ```, do not add any other text.
 '''.strip()
     return align_prompt
 
@@ -342,15 +285,12 @@ Please follow these steps and provide the results in the JSON output:
 1. Analysis: Briefly analyze the subtitle's structure, key information, and filler words that can be omitted.
 2. Trimming: Based on the rules and analysis, optimize the subtitle by making it more concise according to the processing rules.
 
-## Output in only JSON format and no other text
-```json
+Return one JSON object using this structure. Omit Markdown fences and any text outside the object.
 {{
     "analysis": "Brief analysis of the subtitle, including structure, key information, and potential processing locations",
     "result": "Optimized and shortened subtitle in the original subtitle language"
 }}
-```
 
-Note: Start you answer with ```json and end with ```, do not add any other text.
 '''.strip()
     return trim_prompt
 
@@ -369,12 +309,9 @@ Clean the given text by:
 ## INPUT
 {text}
 
-## Output in only JSON format and no other text
-```json
+Return one JSON object using this structure. Omit Markdown fences and any text outside the object.
 {{
     "text": "cleaned text here"
 }}
-```
 
-Note: Start you answer with ```json and end with ```, do not add any other text.
 '''.strip()

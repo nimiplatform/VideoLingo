@@ -5,7 +5,7 @@ import { extractNimiErrorFields } from '@nimiplatform/sdk/types';
 import { errorText, projectId, sourceLanguageFor, type DubbingInput, type FailureDetails, type VideoLingoProject } from './project-types.js';
 import type { Projects } from './projects.js';
 import { subtitleFiles, subtitleKey } from './subtitles.js';
-import { businessSettings, DEFAULT_BUSINESS_SETTINGS, LEGACY_DEFAULT_BUSINESS_SETTINGS, translationSettings, validateBusinessSettings, type BusinessSettings } from './business-settings.js';
+import { businessSettings, DEFAULT_BUSINESS_SETTINGS, LEGACY_DEFAULT_BUSINESS_SETTINGS, translationInput, translationSettings, validateBusinessSettings, type BusinessSettings } from './business-settings.js';
 
 export type BatchStep = 'transcribe' | 'nlp' | 'translate' | 'subtitle-video' | 'separate' | 'dub';
 export type BatchItemInput = { projectId: string; sourceLanguage: string; targetLanguage: string; dubbing?: DubbingInput; burnSubtitles: boolean; vocalEnhancement?: boolean; settings?: BusinessSettings };
@@ -69,8 +69,6 @@ export class Batches {
       const epoch = this.epoch, now = new Date().toISOString(); const items: BatchItem[] = [];
       for (let input of inputs) {
         projectId(input.projectId);
-        if (!['', 'en', 'zh', 'ja', 'fr', 'de', 'it', 'ru', 'es'].includes(input.sourceLanguage)
-          || typeof input.targetLanguage !== 'string' || !input.targetLanguage.trim() || input.targetLanguage.length > 80 || typeof input.burnSubtitles !== 'boolean') throw new Error('Invalid batch language or output settings');
         if (input.dubbing) input = { ...input, dubbing: validateDubbingInput(input.projectId, input.dubbing) };
         const project = await this.projects.get(input.projectId);
         if (project.archivedAt || project.cleanupPending) throw new Error('Restore the project and finish any pending cleanup before queueing it');
@@ -102,7 +100,8 @@ export class Batches {
       if (prior.purpose === purpose && prior.items.length === 1 && entry?.projectId === id && prior.state !== 'completed'
         && entry.sourceLanguage === input.sourceLanguage && entry.targetLanguage === input.targetLanguage
         && entry.burnSubtitles === input.burnSubtitles && !!entry.vocalEnhancement === !!input.vocalEnhancement
-        && Object.entries(settings).every(([key, value]) => key === 'burnSubtitles' || entry.settings?.[key as keyof BusinessSettings] === value)
+        && Object.keys({ ...entry.settings, ...settings }).every(key => key === 'burnSubtitles'
+          || entry.settings?.[key as keyof BusinessSettings] === settings[key as keyof BusinessSettings])
         && (!dubbing || entry.dubbing && sameVoice(entry.dubbing, dubbing))) return this.resume(prior.id);
     }
     const batch = await this.create(project.title, [input], purpose);
@@ -158,7 +157,7 @@ export class Batches {
       try {
         let project = await this.projects.get(item.projectId);
         if (project.source?.sha256 !== item.sourceHash) throw new Error('The queued source changed; create a new batch entry');
-        const settings = validateBusinessSettings({ ...businessSettings(project), ...item.settings, sourceLanguage: item.sourceLanguage, targetLanguage: item.targetLanguage });
+        const settings = validateBusinessSettings({ ...(item.settings || businessSettings(project)), sourceLanguage: item.sourceLanguage, targetLanguage: item.targetLanguage });
         const steps: BatchStep[] = batch.purpose === 'dubbing' ? ['separate', 'dub']
           : [...(settings.vocalEnhancement ? ['separate' as const] : []), 'transcribe', 'nlp', 'translate', ...(item.burnSubtitles && !project.source?.mediaType.startsWith('audio/') ? ['subtitle-video' as const] : []), ...(item.dubbing ? ['separate' as const, 'dub' as const] : [])];
         for (const step of steps) {
@@ -182,8 +181,7 @@ export class Batches {
             if (project.translation?.state !== 'completed' || project.translation.input.targetLanguage !== item.targetLanguage
               || project.translation.input.reflect !== settings.reflect || (project.translation.input.customTermsAssetPath || '') !== (settings.customTermsAssetPath || '')
               || JSON.stringify(translationSettings(project.translation.settings || LEGACY_DEFAULT_BUSINESS_SETTINGS)) !== JSON.stringify(translationSettings(settings))) {
-              project = await this.finishStage(this.projects.translate(item.projectId, { targetLanguage: item.targetLanguage, reflect: settings.reflect,
-                ...(settings.customTermsAssetPath ? { customTermsAssetPath: settings.customTermsAssetPath } : {}) }, batch.id, settings), item.projectId, batch.id, task);
+              project = await this.finishStage(this.projects.translate(item.projectId, translationInput(settings), batch.id, settings), item.projectId, batch.id, task);
             }
             if (!task.pause && project.translation?.state !== 'completed') stageFailed(project.translation?.error || 'Translation did not complete', project.translation?.failure);
             if (!task.pause) await this.projects.validateSubtitles(item.projectId);

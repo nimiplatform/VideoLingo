@@ -1,9 +1,12 @@
 """Original URL downloads and Excel task columns; no model execution."""
+from contextlib import closing
 import ipaddress
 import socket
 from pathlib import Path
 from urllib.parse import urlparse
 from zipfile import ZipFile
+
+from core.asr_backend.nimi_result import SUPPORTED_LANGUAGES
 
 _CGNAT_NETWORK = ipaddress.ip_network('100.64.0.0/10')
 _BENCHMARK_NETWORK = ipaddress.ip_network('198.18.0.0/15')
@@ -120,9 +123,10 @@ def read_task_sheet(request, workspace):
     with ZipFile(filename) as archive:
         if sum(entry.file_size for entry in archive.infolist()) > 32 * 1024 ** 2:
             raise ValueError('The workbook expands beyond 32 MiB')
-    book = load_workbook(filename, read_only=True, data_only=False, keep_links=False)
     columns = ['Video File', 'Source Language', 'Target Language', 'Dubbing', 'Status']
-    try:
+    with filename.open('rb') as stream, closing(
+        load_workbook(stream, read_only=True, data_only=False, keep_links=False)
+    ) as book:
         sheet = book.active
         if sheet.max_row > 1001 or sheet.max_column > 32:
             raise ValueError('Use a task sheet with at most 1000 rows and 32 columns')
@@ -147,7 +151,7 @@ def read_task_sheet(request, workspace):
             dub = values['Dubbing']
             if not source or len(source) > 4096:
                 raise ValueError(f'Row {number}: missing or oversized Video File')
-            if language not in {'', 'en', 'zh', 'ja', 'fr', 'de', 'it', 'ru', 'es'} or len(target) > 80:
+            if (language and language not in SUPPORTED_LANGUAGES) or len(target) > 80:
                 raise ValueError(f'Row {number}: unsupported source language or target name')
             if dub not in (None, '', 0, 1, '0', '1'):
                 raise ValueError(f'Row {number}: Dubbing must be 0 or 1')
@@ -162,8 +166,6 @@ def read_task_sheet(request, workspace):
         if not result:
             raise ValueError('The task sheet contains no media rows')
         return {'rows': result}
-    finally:
-        book.close()
 
 
 def download_url(request, workspace):

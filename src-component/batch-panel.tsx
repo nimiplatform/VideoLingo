@@ -1,3 +1,4 @@
+import { SourceLanguageOptions } from './source-language-options.js';
 import { WorkspaceFileInput, useWorkspaceDraft } from './workspace-files.js';
 import type { VideoLingoPlatform } from './platform.js';
 import { businessSettings } from '../src-electron/business-settings.js';
@@ -75,7 +76,7 @@ export function BatchPanel({ locale, bound, command, importFile, beginUrl, readS
         {projects.filter(project => project.source).map(project => <option key={project.id} value={project.id}>{project.title}</option>)}</select>
         <Button tone="secondary" disabled={!bound || busy || voiceBusy || !existing} onClick={() => void perform(async () => add(await command<VideoLingoProject>('project.get', { projectId: existing })))}>{t('Add', '添加')}</Button></div>
       {items.map((item, index) => <div key={item.projectId} className="vl-section"><strong>{index + 1}. {item.title}</strong>
-        <label>{t('Source language', '原文语言')} <select value={item.sourceLanguage} onChange={event => patch(index, { sourceLanguage: event.target.value })}><option value="">{t('Auto', '自动')}</option>{['en', 'zh', 'ja', 'fr', 'de', 'it', 'ru', 'es'].map(lang => <option key={lang}>{lang}</option>)}</select></label>
+        <label>{t('Source language', '原文语言')} <select value={item.sourceLanguage} onChange={event => patch(index, { sourceLanguage: event.target.value })}><option value="">{t('Auto', '自动')}</option><SourceLanguageOptions locale={locale} /></select></label>
         <label>{t('Target language', '目标语言')} <input value={item.targetLanguage} onChange={event => patch(index, { targetLanguage: event.target.value })} /></label>
         <label><input type="checkbox" checked={item.burnSubtitles} onChange={event => patch(index, { burnSubtitles: event.target.checked })} />{t('Export subtitle video', '导出烧录字幕视频')}</label>
         <label><input type="checkbox" checked={!!item.dubbing} onChange={event => patch(index, { dubbing: event.target.checked ? dubbingSettingsFor(projects.find(project => project.id === item.projectId)!) : undefined })} />{t('Include dubbing and background mixing', '生成配音并混合背景')}</label>

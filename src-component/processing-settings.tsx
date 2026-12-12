@@ -1,19 +1,21 @@
+import { SourceLanguageOptions } from './source-language-options.js';
 import { WorkspaceFileInput, useWorkspaceDraft } from './workspace-files.js';
 import { translator } from './localization.js';
 import React, { useEffect, useState } from 'react';
 import { Button } from '@nimiplatform/kit/ui';
-import { businessSettings, DEFAULT_BUSINESS_SETTINGS, validateBusinessSettings, type BusinessSettings } from '../src-electron/business-settings.js';
+import { businessSettings, DEFAULT_BUSINESS_SETTINGS, SUBTITLE_LENGTH_DEFAULTS, type BusinessSettings } from '../src-electron/business-settings.js';
 import { errorText, type VideoLingoProject } from '../src-electron/project-types.js';
 
-export function ProcessingSettings({ project, locale, disabled, save, uploadTerms, onDraft }: {
+export function ProcessingSettings({ project, locale, disabled, save, uploadTerms, onDraft, onBusy }: {
   project: VideoLingoProject; locale: string; disabled: boolean; save: (settings: BusinessSettings) => Promise<void>; uploadTerms: (file: File) => Promise<string>;
-  onDraft: (settings: BusinessSettings) => void;
+  onDraft: (settings: BusinessSettings) => void; onBusy: (busy: boolean) => void;
 }) {
   const t = translator(locale);
   const [value, setValue] = useWorkspaceDraft(`processing/${project.id}`, () => businessSettings(project));
   const [dirty, setDirty] = useWorkspaceDraft(`processing-dirty/${project.id}`, () => false), [busy, setBusy] = useState(false), [error, setError] = useState('');
   const patch = (values: Partial<BusinessSettings>) => { setValue(previous => ({ ...previous, ...values })); setDirty(true); };
-  useEffect(() => { onDraft(value); }, [value]);
+  useEffect(() => { onDraft(value); }, [value, onDraft]);
+  useEffect(() => { onBusy(busy); return () => onBusy(false); }, [busy, onBusy]);
   useEffect(() => {
     if (project.settings && Object.entries(value).every(([key, item]) => project.settings?.[key as keyof BusinessSettings] === item)) setDirty(false);
   }, [project.settings, value]);
@@ -22,15 +24,18 @@ export function ProcessingSettings({ project, locale, disabled, save, uploadTerm
       onChange={event => patch({ [key]: Number(event.target.value) })} /></label>;
   return <section className="vl-section"><h3>{t('Subtitle settings', '字幕设置')}</h3>
     <div className="vl-row"><label>{t('Recognition language', '识别语言')} <select aria-label="setting-sourceLanguage" value={value.sourceLanguage} disabled={disabled || busy} onChange={event => patch({ sourceLanguage: event.target.value })}>
-      <option value="">{t('Auto', '自动')}</option>{['en', 'zh', 'es', 'ru', 'fr', 'de', 'it', 'ja'].map(code => <option key={code}>{code}</option>)}</select></label>
+      <option value="">{t('Auto', '自动')}</option><SourceLanguageOptions locale={locale} /></select></label>
       <label>{t('Target language', '目标语言')} <input aria-label="setting-targetLanguage" value={value.targetLanguage} disabled={disabled || busy} onChange={event => patch({ targetLanguage: event.target.value })} /></label></div>
+    <label>{t('Translation style', '翻译风格')} <input aria-label="setting-translationStyle" value={value.translationStyle || ''}
+      placeholder={t('e.g. colloquial, short sentences', '例如：口语化、句子简短')} disabled={disabled || busy}
+      onChange={event => patch({ translationStyle: event.target.value })} /></label>
     <div className="vl-row"><label><input type="checkbox" checked={value.vocalEnhancement} disabled={disabled || busy} onChange={event => patch({ vocalEnhancement: event.target.checked })} />{t('Separate vocals before recognition', '转写前分离人声增强')}</label>
       <label><input type="checkbox" checked={value.burnSubtitles && !project.source?.mediaType.startsWith('audio/')} disabled={disabled || busy || project.source?.mediaType.startsWith('audio/')} onChange={event => patch({ burnSubtitles: event.target.checked })} />{t('Burn subtitles into video', '烧录字幕')}</label>
-      <label><input type="checkbox" checked={value.reflect} disabled={disabled || busy} onChange={event => patch({ reflect: event.target.checked })} />{t('Reflect and polish translations', '反思润色译文')}</label></div>
+      <label><input type="checkbox" checked={value.reflect} disabled={disabled || busy} onChange={event => patch({ reflect: event.target.checked })} />{t('Polish the translation in a second pass', '译完后再润色一次')}</label></div>
     <details><summary>{t('Subtitle length tuning', '字幕长度调节')}</summary><div className="vl-row">
       {number('maxSplitLength', 'Rough cut (words/tokens)', '粗分长度（词/单位）', 8, 60)}
       {number('subtitleMaxLength', 'Subtitle line width (80 = 1 row)', '字幕行宽（80 为一行）', 20, 200)}
-      <Button tone="secondary" disabled={disabled || busy} onClick={() => patch({ maxSplitLength: 20, subtitleMaxLength: 80, subtitleTargetMultiplier: 1.0 })}>{t('Restore 20 / 80', '恢复 20 / 80')}</Button></div></details>
+      <Button tone="secondary" disabled={disabled || busy} onClick={() => patch(SUBTITLE_LENGTH_DEFAULTS)}>{t('Restore 20 / 80', '恢复 20 / 80')}</Button></div></details>
     <details><summary>{t('Terminology and advanced processing', '术语与高级处理设置')}</summary>
       <p>{t('Optional terminology workbook: source, translation and note columns. Processing settings apply when starting the next task; existing outputs remain available.', '可选术语表依次为原文、译文、备注三列。处理设置在下次开始任务时应用，现有结果仍可查看。')}</p>
       <WorkspaceFileInput inputKey={`processing-terms/${project.id}`} pickerLabel={t('Choose terminology workbook', '选择术语表')} accept=".xlsx" aria-label="setting-customTerms" disabled={disabled || busy} onFiles={files => {
@@ -49,7 +54,7 @@ export function ProcessingSettings({ project, locale, disabled, save, uploadTerm
       <p>{t('Dubbing duration controls affect task grouping and speed adjustment; they never replace ASR timestamps.', '配音时长设置用于任务合并和变速，不会替换 ASR 实测时间。')}</p>
       <label><input type="checkbox" checked={value.ffmpegGpu} disabled={disabled || busy} onChange={event => patch({ ffmpegGpu: event.target.checked })} />{t('Use NVIDIA encoding (requires h264_nvenc and a compatible GPU)', '使用 NVIDIA 编码（需 h264_nvenc 与兼容 GPU）')}</label>
     </details>
-    <div className="vl-row"><Button disabled={disabled || busy || !dirty} onClick={() => { setBusy(true); setError(''); void (async () => { await save(validateBusinessSettings(value)); setDirty(false); })()
+    <div className="vl-row"><Button disabled={disabled || busy || !dirty} onClick={() => { setBusy(true); setError(''); void (async () => { await save(value); setDirty(false); })()
       .catch(error => setError(errorText(error))).finally(() => setBusy(false)); }}>{t('Save processing settings', '保存处理设置')}</Button>
       <Button tone="secondary" disabled={disabled || busy} onClick={() => patch({ ...DEFAULT_BUSINESS_SETTINGS })}>{t('Restore defaults', '恢复默认设置')}</Button>
       {dirty && <span>{t('Starting a task also saves these settings.', '开始处理时也会保存这些设置。')}</span>}</div>

@@ -26,9 +26,12 @@ class SourceLanguageTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "config.yaml"
             path.write_text("whisper:\n  language: ja\n  detected_language: en\n", encoding="utf-8")
-            with patch.object(config, "CONFIG_PATH", str(path)), patch.object(nlp.spacy, "load") as load:
-                nlp.init_nlp()
-                load.assert_called_once_with(nlp.get_spacy_model("ja"))
+            with patch.object(config, "CONFIG_PATH", str(path)), patch(
+                "core.nimi_annotation.request_model", side_effect=RuntimeError("offline")
+            ) as request:
+                with self.assertRaisesRegex(RuntimeError, "offline"):
+                    nlp.init_nlp()("こんにちは。")
+                request.assert_called_once_with("annotate", {"language": "ja", "texts": ["こんにちは。"]})
                 self.assertIn("**ja**", prompts.get_split_prompt("Example"))
 
     def test_unknown_auto_language_requires_transcription(self):

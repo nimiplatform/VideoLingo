@@ -4,9 +4,11 @@ Transcribe a recording with timing information, proofread bilingual subtitles, o
 
 ## Make your first transcript
 
-1. Open Nimi Home and VideoLingo on your PC. From a browser or Android device, sign in with the same Nimi account and connect to this computer through Nimi’s encrypted app tunnel.
-2. Use the **Nimi** button at the edge of the window to choose a transcription model with word timestamps. Import a video or recording, expand the step-by-step controls and choose **Start transcription**.
+1. Open Nimi Home and VideoLingo on your PC. From a browser or Android device, sign in with the same Nimi account and connect to this computer.
+2. Use the **Nimi** button at the edge of the window to choose a transcription model with word timestamps. Import a video or recording. Under **Subtitle settings**, leave recognition on automatic detection or choose the language spoken. Open **Individual processing steps and details** and select **Start transcription**.
 3. Review the words and detected language. Select `transcript.txt` to save the text, or export a worksheet to inspect the timing. Check proper names, similar-sounding words and sentence breaks.
+
+To translate, choose a target language in **Subtitle settings**. You can add a style such as “short, conversational sentences” and a glossary. Starting a task saves these choices. Batches keep the settings you queued. Recognition and sentence splitting depend on the languages supported by the selected models.
 
 | Task | What you need | What you get |
 | --- | --- | --- |

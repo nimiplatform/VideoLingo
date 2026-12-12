@@ -1,10 +1,7 @@
-from core.nimi_bridge import NimiRequestError
 from core.prompts import generate_shared_prompt, get_prompt_faithfulness, get_prompt_expressiveness
-from rich.panel import Panel
 from rich.console import Console
 from rich.table import Table
 from rich import box
-from core.task_runner import StopTask
 from core.utils import *
 console = Console()
 
@@ -20,6 +17,8 @@ def valid_translate_result(result: dict, required_keys: list, required_sub_keys:
     for key in required_keys:
         if not isinstance(result[key], dict) or not all(isinstance(result[key].get(sub_key), str) for sub_key in required_sub_keys):
             return {"status": "error", "message": f"Missing or non-text fields in translation item {key}: {', '.join(required_sub_keys)}"}
+        if any(field in required_sub_keys and not result[key][field].strip() for field in ('direct', 'free')):
+            return {"status": "error", "message": f"Empty translation in item {key}"}
 
     return {"status": "success", "message": "Translation completed"}
 
@@ -28,81 +27,52 @@ def translate_lines(lines, previous_content_prompt, after_cotent_prompt, things_
     check_cancel()
     shared_prompt = generate_shared_prompt(previous_content_prompt, after_cotent_prompt, summary_prompt, things_to_note_prompt)
 
-    # Retry translation if the length of the original text and the translated text are not the same, or if the specified key is missing
-    def retry_translation(prompt, length, step_name):
-        def valid_faith(response_data):
-            validated = valid_translate_result(response_data, [str(i) for i in range(1, length + 1)], ['origin', 'direct'])
-            if validated['status'] == 'success' and any(response_data[str(i)]['origin'] != line for i, line in enumerate(lines.split('\n'), 1)):
-                return {"status": "error", "message": "Translation changed the original source lines"}
-            return validated
+    source = lines.split('\n')
+    keys = [str(i) for i in range(1, len(source) + 1)]
 
-        def valid_express(response_data):
-            return valid_translate_result(response_data, [str(i) for i in range(1, length + 1)], ['origin', 'direct', 'reflect', 'free'])
+    def valid_faith(data):
+        check = valid_translate_result(data, keys, ['origin', 'direct'])
+        if check['status'] == 'success' and any(data[key]['origin'] != line for key, line in zip(keys, source)):
+            return {"status": "error", "message": "Translation changed the original source lines"}
+        return check
 
-        for retry in range(3):
-            if step_name == 'faithfulness':
-                result = ask_gpt(prompt + retry * " ", resp_type='json', valid_def=valid_faith, log_title=f'translate_{step_name}', request_context={'chunkIndex': index})
-            elif step_name == 'expressiveness':
-                result = ask_gpt(prompt + retry * " ", resp_type='json', valid_def=valid_express, log_title=f'translate_{step_name}', request_context={'chunkIndex': index})
-            result = {str(i): result[str(i)] for i in range(1, length + 1)}
-            if len(lines.split('\n')) == len(result):
-                return result
-            if retry != 2:
-                console.print(f'[yellow]⚠️ {step_name.capitalize()} translation of block {index} failed, Retry...[/yellow]')
-        raise ValueError(f'[red]❌ {step_name.capitalize()} translation of block {index} failed after 3 retries. Please check `output/gpt_log/error.json` for more details.[/red]')
+    def translate(prompt, step, validate):
+        result = ask_gpt(
+            prompt, resp_type='json', valid_def=validate,
+            log_title=f'translate_{step}', request_context={'chunkIndex': index},
+        )
+        return {key: result[key] for key in keys}
 
-    ## Step 1: Faithful to the Original Text
-    prompt1 = get_prompt_faithfulness(lines, shared_prompt)
-    faith_result = retry_translation(prompt1, len(lines.split('\n')), 'faithfulness')
+    faithful = translate(get_prompt_faithfulness(lines, shared_prompt), 'faithfulness', valid_faith)
+    for item in faithful.values():
+        item['direct'] = item['direct'].replace('\n', ' ').strip()
 
-    for i in faith_result:
-        faith_result[i]["direct"] = faith_result[i]["direct"].replace('\n', ' ')
-
-    # If reflect_translate is False or not set, use faithful translation directly
-    reflect_translate = load_key('reflect_translate')
-    if not reflect_translate:
-        translate_result = "\n".join([faith_result[i]["direct"].strip() for i in faith_result])
-
-        table = Table(title="Translation Results", show_header=False, box=box.ROUNDED)
-        table.add_column("Translations", style="bold")
-        for i, key in enumerate(faith_result):
-            table.add_row(f"[cyan]Origin:  {faith_result[key]['origin']}[/cyan]")
-            table.add_row(f"[magenta]Direct:  {faith_result[key]['direct']}[/magenta]")
-            if i < len(faith_result) - 1:
-                table.add_row("[yellow]" + "-" * 50 + "[/yellow]")
-
-        console.print(table)
-        return translate_result, lines
-
-    ## Step 2: Express Smoothly
-    prompt2 = get_prompt_expressiveness(faith_result, lines, shared_prompt)
-    try:
-        express_result = retry_translation(prompt2, len(lines.split('\n')), 'expressiveness')
-    except (StopTask, NimiRequestError):
-        raise
-    except Exception as e:
-        # The polish step is optional: keep the faithful translation instead of stopping the video
-        console.print(f'[yellow]⚠️ Expressiveness translation of block {index} failed ({e}), using the direct translation[/yellow]')
-        express_result = {key: {"free": faith_result[key]["direct"]} for key in faith_result}
+    polished = None
+    if load_key('reflect_translate'):
+        check_cancel()
+        prompt = get_prompt_expressiveness(faithful, lines, shared_prompt)
+        try:
+            polished = translate(
+                prompt, 'expressiveness', lambda data: valid_translate_result(data, keys, ['free']),
+            )
+        except ValueError as error:
+            console.print(f'Block {index} kept its direct translation because the revision was invalid ({error}).', markup=False)
 
     table = Table(title="Translation Results", show_header=False, box=box.ROUNDED)
     table.add_column("Translations", style="bold")
-    for i, key in enumerate(express_result):
-        table.add_row(f"[cyan]Origin:  {faith_result[key]['origin']}[/cyan]")
-        table.add_row(f"[magenta]Direct:  {faith_result[key]['direct']}[/magenta]")
-        table.add_row(f"[green]Free:    {express_result[key]['free']}[/green]")
-        if i < len(express_result) - 1:
-            table.add_row("[yellow]" + "-" * 50 + "[/yellow]")
-
+    translated = []
+    for key in keys:
+        direct = faithful[key]['direct']
+        table.add_row(f"[cyan]Origin:  {faithful[key]['origin']}[/cyan]")
+        table.add_row(f"[magenta]Direct:  {direct}[/magenta]")
+        if polished is not None:
+            revised = polished[key]['free'].replace('\n', ' ').strip()
+            table.add_row(f"[green]Free:    {revised}[/green]")
+            translated.append(revised)
+        else:
+            translated.append(direct)
     console.print(table)
-
-    translate_result = "\n".join([express_result[i]["free"].replace('\n', ' ').strip() for i in express_result])
-
-    if len(lines.split('\n')) != len(translate_result.split('\n')):
-        console.print(Panel(f'[red]❌ Translation of block {index} failed, Length Mismatch, Please check `output/gpt_log/translate_expressiveness.json`[/red]'))
-        raise ValueError(f'Origin ···{lines}···,\nbut got ···{translate_result}···')
-
-    return translate_result, lines
+    return '\n'.join(translated), lines
 
 
 if __name__ == '__main__':

@@ -10,7 +10,6 @@ from rich import print as rprint
 
 from core.nimi_bridge import NimiRequestError, request_model
 from core.utils.config_utils import load_key
-from core.utils.decorator import except_handler
 
 # ------------
 # cache gpt response
@@ -118,7 +117,6 @@ def parse_json_response(resp_content):
 # ask gpt once (Nimi-backed)
 # ------------
 
-@except_handler("GPT request failed", retry=5)
 def ask_gpt(prompt, resp_type=None, valid_def=None, log_title="default", request_context=None):
     model = load_key("nimi_text_cache_key")
     cached = _load_cache(model, prompt, resp_type, log_title)

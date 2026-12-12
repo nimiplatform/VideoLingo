@@ -1,4 +1,4 @@
-"""Downstream language handling: joiners, code-switched joining and spaCy fallbacks (offline)."""
+"""Downstream language handling: joiners, code-switched joining and annotated splits (offline)."""
 import shutil
 from pathlib import Path
 from unittest.mock import patch
@@ -93,32 +93,51 @@ def _source(language):
     return patch.object(nlp_loader, "get_source_language", return_value=language)
 
 
-def test_language_without_pipeline_uses_punctuation_splitting():
-    with _source("ar"), patch.object(nlp_loader.spacy, "load", side_effect=AssertionError("no model")):
-        nlp = nlp_loader.init_nlp()
-    doc = nlp("مرحبا بكم. كيف حالكم؟ نحن بخير!")
-    assert doc.has_annotation("SENT_START") and len(list(doc.sents)) == 3
+@pytest.fixture
+def punctuation_only(monkeypatch):
+    """Use a blank tokenizer for the host fixture. No downloaded pipeline or inferred syntax."""
+    import spacy
+    tokenizer = spacy.blank("xx")
+    tokenizer.add_pipe("sentencizer")
+
+    def annotate(kind, request):
+        assert kind == "annotate"
+        documents = []
+        for doc in tokenizer.pipe(request["texts"]):
+            documents.append({
+                "text": doc.text, "language": request["language"],
+                "tokens": [
+                    {"text": t.text, "start": t.idx, "end": t.idx + len(t), "headIndex": t.i,
+                     "partOfSpeech": "X", "dependency": "dep", "isPunctuation": t.is_punct}
+                    for t in doc
+                ],
+                "sentences": [{"startToken": s.start, "endToken": s.end} for s in doc.sents],
+            })
+        return {"documents": documents}
+
+    monkeypatch.setattr("core.nimi_annotation.request_model", annotate)
 
 
-def test_default_pipeline_download_failure_falls_back(monkeypatch):
-    def fail(model):
-        raise SystemExit(1)  # what spacy.cli.download does when it cannot fetch the package
-    with _source("ko"), patch.object(nlp_loader.spacy, "load", side_effect=OSError("missing")), \
-            patch.object(nlp_loader, "download", side_effect=fail):
-        nlp = nlp_loader.init_nlp()
-    assert nlp.lang == "xx" and "sentencizer" in nlp.pipe_names
+def test_arabic_sentences_survive_the_annotation_boundary(punctuation_only):
+    with _source("ar"):
+        doc = nlp_loader.init_nlp()("مرحبا بكم. كيف حالكم؟ نحن بخير!")
+    assert [sentence.text for sentence in doc.sents] == ["مرحبا بكم.", "كيف حالكم؟", "نحن بخير!"]
 
 
-def test_configured_pipeline_download_failure_still_fails():
-    # A model the user configured (or the stock ones: en, zh, ja, ...) must not silently degrade.
-    with _source("en"), patch.object(nlp_loader.spacy, "load", side_effect=OSError("missing")), \
-            patch.object(nlp_loader, "download", side_effect=RuntimeError("offline")):
+def test_incomplete_analysis_does_not_silently_fall_back_to_punctuation():
+    with _source("ko"), patch("core.nimi_annotation.request_model", return_value={"documents": []}):
+        with pytest.raises(ValueError, match="partial batch"):
+            nlp_loader.init_nlp()("안녕하세요.")
+
+
+def test_configured_analysis_failure_still_fails():
+    with _source("en"), patch("core.nimi_annotation.request_model", side_effect=RuntimeError("offline")):
         with pytest.raises(RuntimeError, match="offline"):
-            nlp_loader.init_nlp()
+            nlp_loader.init_nlp()("Hello.")
 
 
 # ------------------------------------------------------------------
-# The whole spaCy split stage runs for newly supported languages
+# Run the original split rules with the app’s annotation interface
 # ------------------------------------------------------------------
 
 @pytest.fixture
@@ -153,24 +172,24 @@ def run_split_stage(nlp):
 KO_WORDS = "안녕하세요. 저는 오늘 인생을 다시 시작한 이야기를 하려고 합니다. 여러분, 끈기가 중요합니다! 감사합니다.".split()
 
 
-def test_korean_split_stage_runs_without_a_downloaded_model(project):
+def test_korean_split_stage_runs_without_a_downloaded_model(project, punctuation_only):
     # Mini: auto detected 'ko' and get_joiner raised "Unsupported language code: ko".
     project("ko", KO_WORDS)
     assert config_utils.get_source_language() == "ko"
-    lines = run_split_stage(nlp_loader.punctuation_nlp())
+    lines = run_split_stage(nlp_loader.init_nlp())
     assert lines == ["안녕하세요.", "저는 오늘 인생을 다시 시작한 이야기를 하려고 합니다.",
                      "여러분, 끈기가 중요합니다!", "감사합니다."]
 
 
-def test_thai_uses_unspaced_joiner_in_split_stage(project):
+def test_thai_uses_unspaced_joiner_in_split_stage(project, punctuation_only):
     project("th", ["สวัสดี", "ครับ", "วันนี้", "อากาศ", "ดี"])
-    assert run_split_stage(nlp_loader.punctuation_nlp()) == ["สวัสดีครับวันนี้อากาศดี"]
+    assert run_split_stage(nlp_loader.init_nlp()) == ["สวัสดีครับวันนี้อากาศดี"]
 
 
-def test_code_switched_chinese_keeps_english_spaces_in_split_stage(project):
+def test_code_switched_chinese_keeps_english_spaces_in_split_stage(project, punctuation_only):
     project("zh", ["Hello，", "Fiona", "呀", "，", "有", "个", "meeting", "啊", "。",
                    "call", "me", "Lisa", "就", "好", "。"])
-    lines = run_split_stage(nlp_loader.punctuation_nlp())
+    lines = run_split_stage(nlp_loader.init_nlp())
     text = "".join(lines)
     assert "Hello，Fiona呀" in text and "有个meeting啊" in text and "call me Lisa就好" in text
 

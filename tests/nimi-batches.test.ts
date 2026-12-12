@@ -125,3 +125,30 @@ test('changed source is refused rather than borrowing another input under a save
   await batches.resume(batch.id); const result = await batches.settled(batch.id);
   assert.equal(result.items[0]!.state, 'failed'); assert.match(result.items[0]!.error!, /source changed/); assert.deepEqual(f.started, []);
 });
+
+test('the batch and project keep the selected source language through queue creation', async () => {
+  const f = setup();
+  const batch = await f.make().create('Languages', [
+    { ...f.items[0]!, sourceLanguage: 'ko' },
+    { ...f.items[1]!, sourceLanguage: 'th' },
+  ]);
+  assert.deepEqual(batch.items.map(item => item.settings?.sourceLanguage), ['ko', 'th']);
+});
+
+test('queued translation uses the saved style and ignores later project edits', async () => {
+  const f = setup(), project = f.projects.get(first)!;
+  const settings = { ...DEFAULT_BUSINESS_SETTINGS, targetLanguage: 'Chinese', sourceLanguage: 'en', burnSubtitles: false };
+  Object.assign(project, { state: 'transcribed', transcript: 'Original', languageHint: 'en', nlp: { state: 'completed' },
+    settings, translation: { state: 'completed', input: { targetLanguage: 'Chinese', reflect: true }, settings } });
+  const batches = f.make();
+  const queued = await batches.create('Keep the queued settings', [f.items[0]!]);
+  project.settings = { ...settings, translationStyle: 'Short sentences' };
+  await batches.resume(queued.id);
+  assert.equal((await batches.settled(queued.id)).state, 'completed');
+  const changed = await batches.create('Use the new style', [f.items[0]!]);
+  f.methods.translate = async () => { throw new Error('Translation requested'); };
+  await batches.resume(changed.id);
+  const result = await batches.settled(changed.id);
+  assert.equal(result.items[0]!.error, 'Translation requested');
+  assert.deepEqual(f.started, []);
+});

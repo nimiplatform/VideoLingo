@@ -4,10 +4,12 @@ from pathlib import Path
 
 from ruamel.yaml import YAML
 
+from core.asr_backend.nimi_result import SUPPORTED_LANGUAGES
+
 
 def configuration(request):
     language = request.get("sourceLanguage", "en")
-    if language not in {"en", "zh", "ja", "fr", "de", "it", "ru", "es"}:
+    if language not in SUPPORTED_LANGUAGES:
         raise ValueError("Choose a supported source language for the text preview")
     value = {"target_language": request.get("targetLanguage", "简体中文"),
              "reflect_translate": request.get("reflect", True),

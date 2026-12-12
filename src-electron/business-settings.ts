@@ -1,14 +1,24 @@
+import sourceLanguages from '../core/source-languages.json' with { type: 'json' };
+
+export const SOURCE_LANGUAGES = Object.freeze(sourceLanguages);
+
+export function validSourceLanguage(language: string) {
+  return language === '' || SOURCE_LANGUAGES.includes(language);
+}
+
 /** App-owned controls from VideoLingo's original UI and config.yaml. */
 export type BusinessSettings = {
-  sourceLanguage: string; targetLanguage: string; burnSubtitles: boolean; vocalEnhancement: boolean; reflect: boolean;
+  sourceLanguage: string; targetLanguage: string; translationStyle?: string; burnSubtitles: boolean; vocalEnhancement: boolean; reflect: boolean;
   maxSplitLength: number; subtitleMaxLength: number; subtitleTargetMultiplier: number; maxWorkers: number; summaryLength: number;
   speedMin: number; speedAccept: number; speedMax: number; minSubtitleDuration: number; minTrimDuration: number; tolerance: number;
   ffmpegGpu: boolean; rawSampleRate: number; rawBitrate: string; customTermsAssetPath?: string;
 };
 
+export const SUBTITLE_LENGTH_DEFAULTS = { maxSplitLength: 20, subtitleMaxLength: 80, subtitleTargetMultiplier: 1.0 } as const;
+
 export const DEFAULT_BUSINESS_SETTINGS: BusinessSettings = {
   sourceLanguage: '', targetLanguage: '简体中文', burnSubtitles: true, vocalEnhancement: false, reflect: true,
-  maxSplitLength: 20, subtitleMaxLength: 80, subtitleTargetMultiplier: 1.0, maxWorkers: 4, summaryLength: 8000,
+  ...SUBTITLE_LENGTH_DEFAULTS, maxWorkers: 4, summaryLength: 8000,
   speedMin: 1, speedAccept: 1.2, speedMax: 1.4, minSubtitleDuration: 2.5, minTrimDuration: 3.5, tolerance: 1.5,
   ffmpegGpu: false, rawSampleRate: 32000, rawBitrate: '128k',
 };
@@ -21,8 +31,9 @@ export const LEGACY_DEFAULT_BUSINESS_SETTINGS: BusinessSettings = {
 export function validateBusinessSettings(value: BusinessSettings): BusinessSettings {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Choose the project processing settings');
   const result = { ...value };
-  if (!['', 'en', 'zh', 'ja', 'fr', 'de', 'it', 'ru', 'es'].includes(result.sourceLanguage)
+  if (!validSourceLanguage(result.sourceLanguage)
     || typeof result.targetLanguage !== 'string' || !result.targetLanguage.trim() || result.targetLanguage.length > 80) throw new Error('Choose valid source and target languages');
+  if (result.translationStyle !== undefined && typeof result.translationStyle !== 'string') throw new Error('Enter a translation style as text');
   for (const name of ['burnSubtitles', 'vocalEnhancement', 'reflect', 'ffmpegGpu'] as const) {
     if (typeof result[name] !== 'boolean') throw new Error(`Invalid ${name}`);
   }
@@ -48,8 +59,13 @@ export function businessSettings(project: { settings?: BusinessSettings; languag
       ...(project.translation.input.customTermsAssetPath ? { customTermsAssetPath: project.translation.input.customTermsAssetPath } : {}) } : {}) };
 }
 
+export function translationInput(settings: BusinessSettings) {
+  return { targetLanguage: settings.targetLanguage, reflect: settings.reflect,
+    ...(settings.customTermsAssetPath ? { customTermsAssetPath: settings.customTermsAssetPath } : {}) };
+}
+
 export function pythonBusinessSettings(settings: BusinessSettings) {
-  return { max_workers: settings.maxWorkers, max_split_length: settings.maxSplitLength, summary_length: settings.summaryLength,
+  return { translation_style: settings.translationStyle?.trim() || '', max_workers: settings.maxWorkers, max_split_length: settings.maxSplitLength, summary_length: settings.summaryLength,
     speed_factor: { min: settings.speedMin, accept: settings.speedAccept, max: settings.speedMax },
     min_subtitle_duration: settings.minSubtitleDuration, min_trim_duration: settings.minTrimDuration, tolerance: settings.tolerance,
     subtitle: { max_length: settings.subtitleMaxLength, target_multiplier: settings.subtitleTargetMultiplier },
@@ -59,5 +75,5 @@ export function pythonBusinessSettings(settings: BusinessSettings) {
 export function translationSettings(settings: BusinessSettings) {
   // Concurrency and encoding do not change a finished translation.
   return { maxSplitLength: settings.maxSplitLength, subtitleMaxLength: settings.subtitleMaxLength, subtitleTargetMultiplier: settings.subtitleTargetMultiplier,
-    summaryLength: settings.summaryLength, speedMax: settings.speedMax, minTrimDuration: settings.minTrimDuration };
+    translationStyle: settings.translationStyle?.trim() || undefined, summaryLength: settings.summaryLength, speedMax: settings.speedMax, minTrimDuration: settings.minTrimDuration };
 }

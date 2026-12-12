@@ -24,6 +24,10 @@ class TaskSheetTests(unittest.TestCase):
         file = self.root / 'tasks.xlsx'; book.save(file); book.close()
         return read_task_sheet({'file': str(file)}, self.root)['rows']
 
+    def test_sheet_preserves_language_hints_for_transcription(self):
+        items = self.read([["interview.mp4", "ko", "French", 0, ""], ["lecture.mp4", "th", "English", 0, ""]])
+        self.assertEqual([row["sourceLanguage"] for row in items], ["ko", "th"])
+
     def test_original_columns_and_status_are_preserved_without_claiming_completion(self):
         rows = self.read([
             ['demo.mp4', 'en', 'French', 1, None],

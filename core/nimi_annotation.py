@@ -1,4 +1,5 @@
 """Read-only projections of real Nimi annotations for the original split rules."""
+from core.asr_backend.nimi_result import SUPPORTED_LANGUAGES
 from core.nimi_bridge import request_model
 
 
@@ -92,7 +93,7 @@ class Document(Span):
 
 class NimiLanguageAnalysis:
     def __init__(self, language):
-        if language not in {"en", "de", "es", "fr", "it", "ru", "zh", "ja"}:
+        if language not in SUPPORTED_LANGUAGES:
             raise ValueError(f"Configure a supported source language: {language}")
         self.language, self.cache = language, {}
 

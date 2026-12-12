@@ -491,7 +491,7 @@ def page_setting():
 def check_api():
     """Returns (is_valid, error): one request without retries, never answered from the cache."""
     try:
-        resp = ask_gpt.__wrapped__(
+        resp = ask_gpt(
             f"This is a test ({time.time():.0f}), response 'message':'success' in json format.",
             resp_type="json",
             log_title="None",

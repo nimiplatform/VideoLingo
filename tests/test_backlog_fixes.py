@@ -199,7 +199,9 @@ def _refer_audio(monkeypatch, tmp_path):
     monkeypatch.setattr(refer, "find_spec", lambda name: None)
     monkeypatch.setattr(refer.pd, "read_excel", lambda path: pd.DataFrame(
         {"number": [1, 2], "start_time": ["00:00:00,000", "00:00:01,000"], "end_time": ["00:00:01,000", "00:00:02,000"]}))
-    monkeypatch.setattr(refer.sf, "read", lambda path: (np.zeros(32000, dtype="float32"), 16000))
+    vocal = tmp_path / "voice.wav"
+    refer.sf.write(vocal, np.zeros(32000, dtype="float32"), 16000)
+    monkeypatch.setattr(refer, "_VOCAL_AUDIO_FILE", str(vocal))
     return refer, refers, segs
 
 
@@ -212,14 +214,32 @@ def test_refer_audio_is_extracted_even_when_dub_segments_exist(monkeypatch, tmp_
     assert sorted(path.name for path in refers.iterdir()) == ["1.wav", "2.wav"]
 
 
-def test_refer_audio_is_skipped_when_references_exist(monkeypatch, tmp_path):
+def test_refer_audio_reuses_complete_segments_and_finishes_an_interrupted_run(monkeypatch, tmp_path):
+    from pathlib import Path
+
     refer, refers, _ = _refer_audio(monkeypatch, tmp_path)
-    refers.mkdir()
-    (refers / "1.wav").write_bytes(b"existing")
+    original = refer.extract_audio
 
+    def interrupt(reader, sr, start, end, out_file):
+        if start == "00:00:01,000":
+            Path(out_file).write_bytes(b"partial")
+            raise InterruptedError("stopped")
+        original(reader, sr, start, end, out_file)
+
+    monkeypatch.setattr(refer, "extract_audio", interrupt)
+    with pytest.raises(InterruptedError, match="stopped"):
+        refer.extract_refer_audio_main()
+    assert [file.name for file in refers.iterdir()] == ["1.wav"]
+    first = (refers / "1.wav").stat().st_mtime_ns
+
+    monkeypatch.setattr(refer, "extract_audio", original)
     refer.extract_refer_audio_main()
+    assert (refers / "1.wav").stat().st_mtime_ns == first
+    for number in (1, 2):
+        assert refer.sf.info(refers / f"{number}.wav").frames == 16000
 
-    assert [path.name for path in refers.iterdir()] == ["1.wav"]
+    monkeypatch.setattr(refer, "extract_audio", lambda *args: pytest.fail("already complete"))
+    refer.extract_refer_audio_main()
 
 
 # ------------------------------------------------------------------
@@ -312,74 +332,72 @@ def test_normalize_base_url_keeps_other_api_versions():
 
 
 # ------------------------------------------------------------------
-# sidebar: API check reports the real error (#465, #405, #390, #440)
+# A preview must exercise the selected translator without retrying failed output.
 # ------------------------------------------------------------------
 
-class _FakeCompletions:
-    def __init__(self, outcome):
-        self.outcome, self.calls = outcome, 0
+@pytest.fixture
+def preview(monkeypatch, tmp_path):
+    from core.preview_tasks import translate_preview
 
-    def create(self, **params):
-        self.calls += 1
-        if isinstance(self.outcome, Exception):
-            raise self.outcome
-        from types import SimpleNamespace
-        message = SimpleNamespace(content=self.outcome)
-        return SimpleNamespace(choices=[SimpleNamespace(message=message)])
+    monkeypatch.chdir(tmp_path)
 
+    def run(selection="first"):
+        return translate_preview({"sourceLanguage": "en", "targetLanguage": "fr", "text": "One",
+                                  "selectionKey": selection, "reflect": False}, tmp_path)
 
-def _check_api(monkeypatch, tmp_path, outcome, key="sk-test"):
-    from types import SimpleNamespace
-    import core.st_utils.sidebar_setting as sidebar
-
-    module = _ask_gpt_module()
-    completions = _FakeCompletions(outcome)
-    config = {"api.key": key, "api.base_url": "https://api.example.com/v1/chat/completions",
-              "api.model": "test-model", "api.llm_support_json": False}
-    seen = {}
-
-    def fake_openai(api_key, base_url):
-        seen.update(api_key=api_key, base_url=base_url)
-        return SimpleNamespace(chat=SimpleNamespace(completions=completions))
-
-    monkeypatch.setattr(module, "load_key", config.get)
-    monkeypatch.setattr(module, "OpenAI", fake_openai)
-    monkeypatch.setattr(module, "GPT_LOG_FOLDER", str(tmp_path))
-    return sidebar.check_api(), completions, seen
+    return run
 
 
-def test_check_api_success(monkeypatch, tmp_path):
-    result, completions, seen = _check_api(monkeypatch, tmp_path, '<think>ok</think>{"message": "success"}')
+def test_preview_uses_selected_translator_once(preview):
+    from unittest.mock import patch
 
-    assert result == (True, "")
-    assert seen == {"api_key": "sk-test", "base_url": "https://api.example.com/v1"}
-    assert completions.calls == 1
-
-
-def test_check_api_reports_the_error_without_retrying(monkeypatch, tmp_path):
-    result, completions, _ = _check_api(monkeypatch, tmp_path, ConnectionError("model `test-model` not found"))
-
-    assert result == (False, "ConnectionError: model `test-model` not found")
-    assert completions.calls == 1
-
-
-def test_check_api_is_not_answered_from_the_cache(monkeypatch, tmp_path):
-    import core.st_utils.sidebar_setting as sidebar
-
-    _check_api(monkeypatch, tmp_path, '{"message": "success"}')
-    monkeypatch.setattr(sidebar.time, "time", lambda: 1.0)
-    result, completions, _ = _check_api(monkeypatch, tmp_path, ConnectionError("key revoked"))
-
-    assert result[0] is False
-    assert completions.calls == 1
+    with patch.object(_ask_gpt_module(), "request_model", return_value={
+        "finishReason": "stop", "text": '{"1": {"origin": "One", "direct": "Un"}}',
+    }) as request:
+        assert preview()["translation"] == "Un"
+    request.assert_called_once()
+    kind, payload = request.call_args.args
+    assert kind == "text" and payload["step"] == "translate_faithfulness"
+    assert payload["responseType"] == "json" and "One" in payload["prompt"]
+    assert "None" not in payload["prompt"]
 
 
-def test_check_api_without_key(monkeypatch, tmp_path):
-    result, completions, _ = _check_api(monkeypatch, tmp_path, '{"message": "success"}', key="")
+def test_preview_reports_refusal_without_retrying(preview, tmp_path):
+    from unittest.mock import patch
+    from core.nimi_bridge import NimiRequestError
 
-    assert result == (False, "ValueError: API key is not set")
-    assert completions.calls == 0
+    denial = NimiRequestError({"message": "Access denied", "reasonCode": "APP_AUTHORIZATION_DENIED"})
+    with patch.object(_ask_gpt_module(), "request_model", side_effect=denial) as request:
+        with pytest.raises(NimiRequestError, match="Access denied") as error:
+            preview()
+        assert error.value.reason_code == denial.reason_code
+        request.assert_called_once()
+    assert not (tmp_path / "translation-preview.json").exists()
 
+
+def test_changing_preview_model_cannot_reuse_the_previous_translation(preview):
+    from unittest.mock import patch
+    from core.nimi_bridge import NimiRequestError
+
+    with patch.object(_ask_gpt_module(), "request_model", side_effect=[
+        {"finishReason": "stop", "text": '{"1": {"origin": "One", "direct": "Un"}}'},
+        NimiRequestError({"message": "New selection unavailable"}),
+    ]) as request:
+        assert preview()["translation"] == "Un"
+        with pytest.raises(NimiRequestError, match="New selection unavailable"):
+            preview("second")
+        assert request.call_count == 2
+
+
+@pytest.mark.parametrize("reason,reply", [("length", "{}"), ("stop", '{"1":{"origin":"One","direct":" "}}')])
+def test_preview_rejects_invalid_translation_without_requesting_it_again(preview, tmp_path, reason, reply):
+    from unittest.mock import patch
+
+    with patch.object(_ask_gpt_module(), "request_model", return_value={"finishReason": reason, "text": reply}) as request:
+        with pytest.raises(ValueError, match="complete text result|Empty translation"):
+            preview()
+        request.assert_called_once()
+    assert not (tmp_path / "translation-preview.json").exists()
 
 
 # ------------------------------------------------------------------
@@ -642,7 +660,8 @@ def _translate_lines(monkeypatch, replies, reflect=True):
 
     calls = []
 
-    def fake_ask_gpt(prompt, resp_type=None, valid_def=None, log_title="default"):
+    def fake_ask_gpt(prompt, resp_type=None, valid_def=None, log_title="default", *, request_context):
+        assert request_context == {"chunkIndex": 0}
         calls.append(log_title)
         reply = replies[log_title]
         if isinstance(reply, Exception):
@@ -673,13 +692,27 @@ def test_translation_ignores_keys_the_model_added(monkeypatch):
     assert module.translate_lines("Hello.\nBye.", None, None, None, None) == ("你好呀。\n回头见。", "Hello.\nBye.")
 
 
-def test_failed_polish_step_falls_back_to_the_direct_translation(monkeypatch):
+@pytest.mark.parametrize("second", ["回头见。", {"free": "   "}])
+def test_failed_polish_step_falls_back_to_the_direct_translation(monkeypatch, second):
     module, calls = _translate_lines(monkeypatch, {
         "translate_faithfulness": FAITH,
-        "translate_expressiveness": {"1": {"free": "你好呀。"}, "2": "回头见。"},
+        "translate_expressiveness": {"1": {"free": "你好呀。"}, "2": second},
     })
 
     assert module.translate_lines("Hello.\nBye.", None, None, None, None) == ("你好。\n再见。", "Hello.\nBye.")
+    assert calls == ["translate_faithfulness", "translate_expressiveness"]
+
+
+def test_polish_refusal_is_not_reported_as_a_successful_translation(monkeypatch):
+    from core.nimi_bridge import NimiRequestError
+
+    refusal = NimiRequestError({"message": "Access denied", "reasonCode": "APP_AUTHORIZATION_DENIED"})
+    module, calls = _translate_lines(monkeypatch, {
+        "translate_faithfulness": FAITH,
+        "translate_expressiveness": refusal,
+    })
+    with pytest.raises(NimiRequestError, match="Access denied"):
+        module.translate_lines("Hello.\nBye.", None, None, None, None)
     assert calls == ["translate_faithfulness", "translate_expressiveness"]
 
 
@@ -816,7 +849,7 @@ def _ytdlp_options(monkeypatch, tmp_path, youtube):
         def download(self, urls): pass
 
     monkeypatch.setattr(module, "load_key", lambda key: youtube)
-    monkeypatch.setattr(module, "update_ytdlp", lambda: Download)
+    monkeypatch.setattr(module, "load_ytdlp", lambda: Download)
     monkeypatch.setattr(module, "find_video_files", lambda path: "synthetic.mp4")
     monkeypatch.setattr(module, "write_input_manifest", lambda *args: None)
     module.download_video_ytdlp("https://video.example.com/item", str(tmp_path))
@@ -1764,20 +1797,21 @@ def test_openai_speech_uses_the_service_and_model_of_the_config(monkeypatch, tmp
     assert (tmp_path / "2.wav").read_bytes() == b"RIFF"
 
 
-def test_dubbing_stops_when_the_service_refuses(monkeypatch, tmp_path):
+def test_dubbing_stops_when_the_service_refuses(tmp_path):
+    from unittest.mock import patch
+    from core.nimi_bridge import NimiRequestError
     from core.tts_backend import tts_main
 
-    def refuse(text, save_as):
-        raise ValueError("OpenAI TTS request failed: HTTP 401")
-
-    monkeypatch.setattr(tts_main, "load_key", lambda key: "openai_tts")
-    monkeypatch.setattr(tts_main, "openai_tts", refuse)
-    monkeypatch.setattr(tts_main, "ask_gpt", lambda *args, **kwargs: {"text": "Hello there"})
+    denial = NimiRequestError({"message": "Denied", "reasonCode": "APP_AUTHORIZATION_DENIED"})
     audio = tmp_path / "1.wav"
+    with patch.object(tts_main, "load_key", return_value={"voice_kind": "default"}), \
+            patch.object(tts_main, "request_model", side_effect=denial) as request:
+        with pytest.raises(NimiRequestError) as caught:
+            tts_main.tts_main("Hello there", str(audio), 1, None)
 
-    with pytest.raises(Exception, match="401"):
-        tts_main.tts_main("Hello there", str(audio), 1, None)
-
+    assert caught.value is denial
+    request.assert_called_once()
+    assert request.call_args.args[0] == "speech"
     assert not audio.exists()
 
 

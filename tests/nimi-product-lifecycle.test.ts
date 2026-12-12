@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { Projects } from '../src-electron/projects.ts';
-import { DEFAULT_BUSINESS_SETTINGS } from '../src-electron/business-settings.ts';
+import { DEFAULT_BUSINESS_SETTINGS, SUBTITLE_LENGTH_DEFAULTS, pythonBusinessSettings, translationSettings } from '../src-electron/business-settings.ts';
 import type { VideoLingoProject } from '../src-electron/project-types.ts';
 
 const id = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', other = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
@@ -17,6 +17,7 @@ function fixture() {
   const assets = new Map([prefix + 'input/source.mp4', prefix + 'chunks/0.wav', prefix + 'results/words.csv', prefix + 'dubbing/run/speech.wav',
     prefix + 'voice-reference/reference.wav', `projects/${other}/input/other.mp4`].map(path => [path, Buffer.from(path)]));
   let failRemoval = false, modelCalls = 0;
+  const slots: string[] = [];
   const app = new Projects({ storage: {
     readJson: async (path: string) => ({ value: structuredClone(records.get(path)) }),
     writeJson: async (path: string, value: unknown) => { records.set(path, structuredClone(value)); },
@@ -27,8 +28,8 @@ function fixture() {
       remove: async (path: string) => { if (failRemoval) { failRemoval = false; throw new Error('Storage interrupted'); } return { removed: assets.delete(path) }; },
       stat: async (path: string) => ({ sizeBytes: assets.get(path)!.length }),
     },
-  } as never, aiConfig: {} as never, ai: { text: {}, scenarioJobs: { get: async () => { modelCalls++; throw new Error('Unexpected model access'); } } } as never }, process.cwd());
-  return { app, assets, records, project, prefix, failNextRemoval: () => { failRemoval = true; }, modelCalls: () => modelCalls };
+  } as never, aiConfig: { get: async ({ slotId }: { slotId: string }) => { slots.push(slotId); return { effectiveSelections: [] }; } } as never, ai: { text: {}, scenarioJobs: { get: async () => { modelCalls++; throw new Error('Unexpected model access'); } } } as never }, process.cwd());
+  return { app, assets, records, project, prefix, slots, failNextRemoval: () => { failRemoval = true; }, modelCalls: () => modelCalls };
 }
 
 test('archiving keeps readable files and blocks mutation until explicitly restored', async () => {
@@ -80,5 +81,30 @@ test('business settings are saved without deleting existing results or invoking 
   assert.deepEqual(saved.outputPaths, f.project.outputPaths);
   await assert.rejects(f.app.updateSettings(id, { ...DEFAULT_BUSINESS_SETTINGS, rawSampleRate: 17000 }), /supported MP3/);
   await assert.rejects(f.app.updateSettings(id, { ...DEFAULT_BUSINESS_SETTINGS, customTermsAssetPath: `projects/${other}/terms/file.xlsx` }), /this project/);
+  assert.equal(f.modelCalls(), 0);
+});
+
+test('an unavailable preview stops at the selected slot and leaves the project untouched', async () => {
+  const f = fixture();
+  await assert.rejects(f.app.preview(id, { kind: 'translation', text: 'One', targetLanguage: 'French' }), /subtitle translation/);
+  await assert.rejects(f.app.preview(id, { kind: 'voice', text: 'One' }), /narration/);
+  assert.deepEqual(f.slots, ['translate', 'speech']);
+  assert.equal(f.modelCalls(), 0);
+  assert.deepEqual(f.records.get(f.prefix + 'project.json'), f.project);
+});
+
+test('restoring subtitle lengths keeps the requested style and sends the current settings to the worker', async () => {
+  const f = fixture();
+  const old = { ...DEFAULT_BUSINESS_SETTINGS, maxSplitLength: 25, subtitleMaxLength: 75, subtitleTargetMultiplier: 1.2, translationStyle: 'Short sentences' };
+  await f.app.updateSettings(id, old);
+  const saved = await f.app.updateSettings(id, { ...old, ...SUBTITLE_LENGTH_DEFAULTS });
+  const settings = (await f.app.get(id)).settings!;
+  assert.deepEqual(settings, saved.settings);
+  const worker = pythonBusinessSettings(settings);
+  assert.equal(worker.max_split_length, 20);
+  assert.deepEqual(worker.subtitle, { max_length: 80, target_multiplier: 1 });
+  assert.equal(worker.translation_style, 'Short sentences');
+  assert.notDeepEqual(translationSettings(settings), translationSettings(DEFAULT_BUSINESS_SETTINGS));
+  assert.deepEqual(translationSettings({ ...settings, translationStyle: '  ' }), translationSettings(DEFAULT_BUSINESS_SETTINGS));
   assert.equal(f.modelCalls(), 0);
 });
