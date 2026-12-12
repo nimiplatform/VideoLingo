@@ -5,7 +5,7 @@ import { extractNimiErrorFields } from '@nimiplatform/sdk/types';
 
 test('the current failed text stream is captured once without replay or request parameter changes', async () => {
   let calls = 0, canceled = 0; let captured: Record<string, unknown> | undefined; let sent: unknown;
-  const model = new ModelOperations({ storage: {} as never, ai: { artifacts: {} as never, scenarioJobs: {} as never, text: {
+  const model = new ModelOperations({ aiConfig: {} as never, storage: {} as never, ai: { artifacts: {} as never, scenarioJobs: {} as never, text: {
     streamTurn: async (input: unknown) => {
       calls++; sent = input;
       return { cancel: async () => { canceled++; }, async *[Symbol.asyncIterator]() {
@@ -18,6 +18,7 @@ test('the current failed text stream is captured once without replay or request 
   await assert.rejects(model.handlers(['translate_faithfulness']).text!({ prompt: 'Original prompt', step: 'translate_faithfulness', responseType: 'json', context: { chunkIndex: 3 } }), error => {
     assert.equal(extractNimiErrorFields(error).traceId, 'failed-stream-fixture'); return true;
   });
+  assert.deepEqual((sent as { selection: unknown }).selection, { slotId: 'translate' });
   assert.equal(calls, 1); assert.equal(canceled, 1);
   const input = sent as { messages: { text: string }[]; responseFormat: { type: string }; temperature?: number; maxTokens?: number };
   assert.equal(input.messages[0]!.text, 'Original prompt'); assert.equal(input.responseFormat.type, 'json-object');

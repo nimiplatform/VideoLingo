@@ -12,7 +12,10 @@ test('Host read diagnostics retain the failing method and public reason without 
   assert.deepEqual(details.reasonMetadata, { phase: 'read', sessionProof: '[redacted]', nested: { accountId: '[redacted]', state: 'expired' } });
 });
 
-const ready: NimiAppAuthProjection = { mode: 'local-app', state: 'session-bound', sessionBound: true, reasonCode: 'action-executed', actionHint: '', retryable: false };
+const ready = {
+  mode: 'local-app', state: 'session-bound', sessionBound: true, reasonCode: 'action-executed', actionHint: '', retryable: false,
+  features: { modelSettings: true, localAgents: false, agentManagement: false },
+} as const;
 const transient: NimiAppAuthProjection = { mode: 'local-app', state: 'unavailable', sessionBound: false, reasonCode: 'runtime-service-unavailable', actionHint: '', retryable: true };
 
 test('only marked startup transients are retried, then the recovered state is returned', async () => {
@@ -20,7 +23,7 @@ test('only marked startup transients are retried, then the recovered state is re
   const delays: number[] = [];
   const value = await readStartupAccess(async () => ++reads === 1 ? transient : ready, new AbortController().signal,
     async delay => { delays.push(delay); });
-  assert.equal(value.sessionBound, true);
+  assert.deepEqual(value, ready);
   assert.equal(reads, 2);
   assert.deepEqual(delays, [500]);
 });

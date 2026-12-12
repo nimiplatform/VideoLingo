@@ -3,8 +3,10 @@ import { WorkspaceFileInput, useWorkspaceDraft } from './workspace-files.js';
 import type { VideoLingoPlatform } from './platform.js';
 import { businessSettings } from '../src-electron/business-settings.js';
 import { dubbingSettingsFor } from '../src-electron/dubbing-settings.js';
-import { VoiceSettings } from './voice-settings.js';
+import { voiceSelection } from './voice-selection.js';
+import { usePresetVoices, VoiceSettings } from './voice-settings.js';
 import { translator } from './localization.js';
+import { SubtitleIssue } from './workflow-status.js';
 import React, { useEffect, useState } from 'react';
 import { Button } from '@nimiplatform/kit/ui';
 import type { Batch, BatchItemInput } from '../src-electron/batches.js';
@@ -25,6 +27,10 @@ export function BatchPanel({ locale, bound, command, importFile, beginUrl, readS
   const [title, setTitle] = useWorkspaceDraft('batch-title', () => ''); const [error, setError] = useState(''); const [busy, setBusy] = useState(false);
   const [existing, setExisting] = useWorkspaceDraft('batch-existing', () => '');
   const [voiceBusy, setVoiceBusy] = useState(false);
+  const pending = batch?.items.filter(item => item.state !== 'completed' && !item.noSpeech) ?? [];
+  const presets = usePresetVoices(platform, bound && [...items, ...pending].some(item => item.dubbing?.voiceKind === 'preset'));
+  const needsVoice = (item: BatchItemInput) => !!item.dubbing && voiceSelection(item.dubbing, presets) !== 'ready';
+  const blocked = pending.filter(needsVoice);
   const [createOpen,setCreateOpen]=useWorkspaceDraft('batch-create-open',()=>false);
   const perform = async (work: () => Promise<void>) => { setBusy(true); setError(''); try { await work(); } catch (error) { setError(errorText(error)); } finally { setBusy(false); } };
   const refresh = async () => { const values = (await command<Batch[]>('batches.list')).filter(record => !record.purpose || record.purpose === 'batch'); setRecords(values); setBatch(current => values.find(value => value.id === current?.id) || values.at(-1) || null); };
@@ -56,11 +62,16 @@ export function BatchPanel({ locale, bound, command, importFile, beginUrl, readS
       <option value="">{t('Choose a saved batch', '选择已保存批次')}</option>{records.map(record => <option key={record.id} value={record.id}>{record.title}</option>)}</select>
       <Button tone="secondary" disabled={!bound || busy || voiceBusy} onClick={() => void perform(refresh)}>{t('Refresh batches', '刷新批次')}</Button></div>
     {batch && <><p role="status">{batch.title} · {batch.state}</p>
-      <div className="vl-row"><Button disabled={!bound || busy || voiceBusy || batch.state === 'running' || batch.state === 'completed'} onClick={() => void perform(async () => setBatch(await command<Batch>('batch.resume', { batchId: batch.id })))}>{t('Start or resume batch', '开始或恢复批次')}</Button>
+      <div className="vl-row"><Button disabled={!bound || busy || voiceBusy || blocked.length > 0 || batch.state === 'running' || batch.state === 'completed'} onClick={() => void perform(async () => setBatch(await command<Batch>('batch.resume', { batchId: batch.id })))}>{t('Start or resume batch', '开始或恢复批次')}</Button>
         <Button tone="secondary" disabled={!bound || busy || voiceBusy || batch.state !== 'running'} onClick={() => void perform(async () => setBatch(await command<Batch>('batch.pause', { batchId: batch.id })))}>{t('Pause and keep progress', '暂停并保留进度')}</Button>
         <Button tone="secondary" disabled={!bound || busy || voiceBusy || ['completed', 'canceled'].includes(batch.state)} onClick={() => void perform(async () => setBatch(await command<Batch>('batch.stop', { batchId: batch.id })))}>{t('Stop', '停止')}</Button></div>
+      {blocked.length > 0 && <p role="status">{blocked.map(item => item.title).join(', ')} · {
+        presets.error ? t('Check the speech model and refresh the voices.', '请检查配音模型并刷新音色。')
+          : !presets.voices ? t('Checking preset voices…', '正在检查预置音色…')
+            : t('Choose a model that offers this preset, or create a batch with a different voice.', '请切换到支持该预置音色的模型，或重新选择音色并创建批次。')}
+        <Button tone="secondary" disabled={!bound || busy} onClick={presets.reload}>{t('Refresh voices', '刷新音色')}</Button></p>}
       <ol>{batch.items.map(item => <li key={item.id}><Button tone="secondary" onClick={() => void perform(() => selectProject(item.projectId))}>{item.title}</Button> · {item.state} · {item.step}
-        {item.noSpeech && <span> · {t('No speech', '未识别到语音')}</span>}{item.error && <p role="alert">{item.error}</p>}
+        {item.noSpeech && <span> · {t('No speech', '未识别到语音')}</span>}{item.error && <SubtitleIssue message={item.error} t={t} />}
         <div className="vl-row">{item.outputs?.map(file => <Button key={file} tone="secondary" onClick={() => void perform(async () => { await command('project.export', { projectId: item.projectId, assetPath: file }); })}>{file.split('/').pop()}</Button>)}</div></li>)}</ol></>}
     <details open={createOpen} onToggle={event=>setCreateOpen(event.currentTarget.open)}><summary>{t('Create a batch', '创建批次')}</summary><fieldset disabled={!bound || busy || voiceBusy} className="vl-batch-editor">
       <TaskSheetPanel locale={locale} disabled={!bound || busy || voiceBusy} projects={projects} readSheet={readSheet} importFile={importFile} beginUrl={beginUrl}
@@ -82,11 +93,11 @@ export function BatchPanel({ locale, bound, command, importFile, beginUrl, readS
         <label><input type="checkbox" checked={!!item.dubbing} onChange={event => patch(index, { dubbing: event.target.checked ? dubbingSettingsFor(projects.find(project => project.id === item.projectId)!) : undefined })} />{t('Include dubbing and background mixing', '生成配音并混合背景')}</label>
         {item.dubbing && projects.find(project => project.id === item.projectId) && <VoiceSettings
           project={projects.find(project => project.id === item.projectId)!} value={item.dubbing} change={dubbing => patch(index, { dubbing })}
-          inputScope="batch" platform={platform} locale={locale} disabled={busy || voiceBusy || !bound} onBusy={setVoiceBusy} />}
+          inputScope="batch" presets={presets} platform={platform} locale={locale} disabled={busy || voiceBusy || !bound} onBusy={setVoiceBusy} />}
         <label><input type="checkbox" checked={!!item.vocalEnhancement} disabled={busy} onChange={event => patch(index, { vocalEnhancement: event.target.checked })} />{t('Separate vocals before recognition', '转写前分离人声增强')}</label>
         <Button tone="secondary" onClick={() => setItems(previous => previous.filter((_, i) => i !== index))}>{t('Remove entry', '移除条目')}</Button>
       </div>)}
-      <Button disabled={!bound || busy || voiceBusy || !items.length} onClick={() => void perform(async () => { const record = await command<Batch>('batch.create', { title, items: items.map(({ title: _title, ...item }) => item) }); setItems([]); setTitle(''); setRecords(previous => [...previous, record]); setBatch(record); })}>{t('Save queue', '保存队列')}</Button>
+      <Button disabled={!bound || busy || voiceBusy || !items.length || items.some(needsVoice)} onClick={() => void perform(async () => { const record = await command<Batch>('batch.create', { title, items: items.map(({ title: _title, ...item }) => item) }); setItems([]); setTitle(''); setRecords(previous => [...previous, record]); setBatch(record); })}>{t('Save queue', '保存队列')}</Button>
     </fieldset></details>
     {busy && <p role="status">{t('Working…', '正在处理…')}</p>}{error && <p className="vl-error" role="alert">{error}</p>}
   </section>;

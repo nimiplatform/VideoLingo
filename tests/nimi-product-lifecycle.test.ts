@@ -1,7 +1,12 @@
 import test from 'node:test';
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { SubtitleIssue } from '../src-component/workflow-status.tsx';
+import { modelSetupMessage } from '../src-electron/ai-slots.ts';
+import { voiceSelection } from '../src-component/voice-selection.ts';
 import assert from 'node:assert/strict';
 import { Projects } from '../src-electron/projects.ts';
-import { DEFAULT_BUSINESS_SETTINGS, SUBTITLE_LENGTH_DEFAULTS, pythonBusinessSettings, translationSettings } from '../src-electron/business-settings.ts';
+import { processingSettings, translationInput, DEFAULT_BUSINESS_SETTINGS, SUBTITLE_LENGTH_DEFAULTS, pythonBusinessSettings, translationSettings } from '../src-electron/business-settings.ts';
 import type { VideoLingoProject } from '../src-electron/project-types.ts';
 
 const id = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', other = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
@@ -84,6 +89,21 @@ test('business settings are saved without deleting existing results or invoking 
   assert.equal(f.modelCalls(), 0);
 });
 
+test('a failed workflow opens the model for its own step and preserves the reason for other errors', () => {
+  const render = (message: string) => renderToStaticMarkup(createElement(SubtitleIssue, {
+    message, t: (text: string) => text,
+  }));
+  for (const [task, slot] of [
+    ['sentence splitting', 'annotate'], ['subtitle translation', 'translate'],
+    ['transcription', 'transcribe'], ['vocal separation', 'separate'],
+    ['narration', 'speech'], ['voice creation', 'voice'],
+  ] as const) {
+    assert.ok(render(modelSetupMessage(task)).includes(`<nimi-model-pill slot-id="${slot}">`));
+  }
+  assert.match(render('Unable to read the video'), /Unable to read the video/);
+  assert.doesNotMatch(render('Unable to read the video'), /nimi-model-pill/);
+});
+
 test('an unavailable preview stops at the selected slot and leaves the project untouched', async () => {
   const f = fixture();
   await assert.rejects(f.app.preview(id, { kind: 'translation', text: 'One', targetLanguage: 'French' }), /subtitle translation/);
@@ -107,4 +127,29 @@ test('restoring subtitle lengths keeps the requested style and sends the current
   assert.notDeepEqual(translationSettings(settings), translationSettings(DEFAULT_BUSINESS_SETTINGS));
   assert.deepEqual(translationSettings({ ...settings, translationStyle: '  ' }), translationSettings(DEFAULT_BUSINESS_SETTINGS));
   assert.equal(f.modelCalls(), 0);
+});
+
+test('preset changes pause affected dubbing entries only, without erasing the saved voice', () => {
+  const preset = { voiceKind: 'preset' as const, voiceId: 'original', burnSubtitles: true };
+  assert.equal(voiceSelection(preset, {}), 'loading');
+  assert.equal(voiceSelection(preset, { error: 'not connected' }), 'error');
+  assert.equal(voiceSelection(preset, { voices: [] }), 'unavailable');
+  const updated = { voices: [{ id: 'replacement', label: 'New choice' }] };
+  const batch = [preset, { ...preset, voiceKind: 'asset' as const }, { ...preset, voiceKind: 'reference' as const, referenceMode: 'first' as const }];
+  assert.deepEqual(batch.map(item => voiceSelection(item, updated)), ['unavailable', 'ready', 'ready']);
+  assert.equal(preset.voiceId, 'original');
+  assert.equal(voiceSelection({ ...preset, voiceId: 'replacement' }, updated), 'ready');
+});
+
+test('the processing form and task use the same dirty project settings after a PC refresh', async () => {
+  const f = fixture();
+  const drafts = { [id]: { ...DEFAULT_BUSINESS_SETTINGS, targetLanguage: 'Japanese', translationStyle: 'Brief' } };
+  const pc = { ...f.project, settings: { ...DEFAULT_BUSINESS_SETTINGS, targetLanguage: 'French' } };
+  const edited = processingSettings(pc, drafts);
+  assert.equal(edited.targetLanguage, 'Japanese');
+  assert.equal(processingSettings({ ...pc, id: other }, drafts).targetLanguage, 'French');
+  const saved = await f.app.updateSettings(id, edited);
+  assert.equal(translationInput(saved.settings!).targetLanguage, 'Japanese');
+  assert.equal(saved.settings?.translationStyle, 'Brief');
+  assert.equal(processingSettings(pc, {}).targetLanguage, 'French');
 });

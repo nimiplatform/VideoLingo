@@ -31,6 +31,7 @@ function ensureDesktopShell() {
 }
 
 export default function component({ parentElement, data }: { parentElement: HTMLElement | ShadowRoot; data: { locale?: string } }) {
+  document.documentElement.lang = data?.locale || 'en';
   const disposeShellListener = ensureDesktopShell();
   const container = document.createElement('div');
   parentElement.appendChild(container);

@@ -6,3 +6,7 @@ export const projectModels = {
   'audio.synthesize': { slotId: 'speech', task: 'narration' },
   'voice.create': { slotId: 'voice', task: 'voice creation' },
 } as const;
+
+export function modelSetupMessage(task: string) {
+  return `Choose an available model for ${task} using the Nimi button at the edge of the window.`;
+}

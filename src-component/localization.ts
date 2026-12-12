@@ -33,10 +33,6 @@ export function subtitleIssue(message: string, t: ReturnType<typeof translator>)
     return t('Choose the recording’s language under Recognition language, then start subtitle processing with the new settings.',
       '模型没有报告语种。请在“识别语言”中选择录音的语言，再点击“开始处理字幕”应用新设置。');
   }
-  if (message === 'Choose an available model for sentence splitting using the Nimi button at the edge of the window.') {
-    return t('Your transcript is saved. Select a language analysis model with the Nimi button, then resume subtitle processing.',
-      '转写已保存。请从窗口边缘的 Nimi 按钮为“语言分析”选择可用模型，再继续制作字幕。');
-  }
   if (message.startsWith('ai-media-option-unsupported')) {
     return t('This model rejected a transcription option. Try automatic language detection or choose a different speech model.',
       '模型不支持当前转写选项。请尝试自动识别语言，或选择其他语音转写模型。');

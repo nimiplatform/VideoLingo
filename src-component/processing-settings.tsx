@@ -1,24 +1,19 @@
 import { SourceLanguageOptions } from './source-language-options.js';
-import { WorkspaceFileInput, useWorkspaceDraft } from './workspace-files.js';
+import { WorkspaceFileInput } from './workspace-files.js';
 import { translator } from './localization.js';
 import React, { useEffect, useState } from 'react';
 import { Button } from '@nimiplatform/kit/ui';
-import { businessSettings, DEFAULT_BUSINESS_SETTINGS, SUBTITLE_LENGTH_DEFAULTS, type BusinessSettings } from '../src-electron/business-settings.js';
+import { DEFAULT_BUSINESS_SETTINGS, SUBTITLE_LENGTH_DEFAULTS, type BusinessSettings } from '../src-electron/business-settings.js';
 import { errorText, type VideoLingoProject } from '../src-electron/project-types.js';
 
-export function ProcessingSettings({ project, locale, disabled, save, uploadTerms, onDraft, onBusy }: {
+export function ProcessingSettings({ project, locale, disabled, save, uploadTerms, value, dirty, onDraft, onBusy }: {
   project: VideoLingoProject; locale: string; disabled: boolean; save: (settings: BusinessSettings) => Promise<void>; uploadTerms: (file: File) => Promise<string>;
-  onDraft: (settings: BusinessSettings) => void; onBusy: (busy: boolean) => void;
+  value: BusinessSettings; dirty: boolean; onDraft: (settings: BusinessSettings) => void; onBusy: (busy: boolean) => void;
 }) {
   const t = translator(locale);
-  const [value, setValue] = useWorkspaceDraft(`processing/${project.id}`, () => businessSettings(project));
-  const [dirty, setDirty] = useWorkspaceDraft(`processing-dirty/${project.id}`, () => false), [busy, setBusy] = useState(false), [error, setError] = useState('');
-  const patch = (values: Partial<BusinessSettings>) => { setValue(previous => ({ ...previous, ...values })); setDirty(true); };
-  useEffect(() => { onDraft(value); }, [value, onDraft]);
+  const [busy, setBusy] = useState(false), [error, setError] = useState('');
+  const patch = (values: Partial<BusinessSettings>) => onDraft({ ...value, ...values });
   useEffect(() => { onBusy(busy); return () => onBusy(false); }, [busy, onBusy]);
-  useEffect(() => {
-    if (project.settings && Object.entries(value).every(([key, item]) => project.settings?.[key as keyof BusinessSettings] === item)) setDirty(false);
-  }, [project.settings, value]);
   const number = (key: keyof BusinessSettings, en: string, cn: string, min: number, max: number, step = 1) => <label key={key}>{t(en, cn)}
     <input aria-label={`setting-${key}`} type="number" min={min} max={max} step={step} value={String(value[key])} disabled={disabled || busy}
       onChange={event => patch({ [key]: Number(event.target.value) })} /></label>;
@@ -54,7 +49,7 @@ export function ProcessingSettings({ project, locale, disabled, save, uploadTerm
       <p>{t('Dubbing duration controls affect task grouping and speed adjustment; they never replace ASR timestamps.', '配音时长设置用于任务合并和变速，不会替换 ASR 实测时间。')}</p>
       <label><input type="checkbox" checked={value.ffmpegGpu} disabled={disabled || busy} onChange={event => patch({ ffmpegGpu: event.target.checked })} />{t('Use NVIDIA encoding (requires h264_nvenc and a compatible GPU)', '使用 NVIDIA 编码（需 h264_nvenc 与兼容 GPU）')}</label>
     </details>
-    <div className="vl-row"><Button disabled={disabled || busy || !dirty} onClick={() => { setBusy(true); setError(''); void (async () => { await save(value); setDirty(false); })()
+    <div className="vl-row"><Button disabled={disabled || busy || !dirty} onClick={() => { setBusy(true); setError(''); void save(value)
       .catch(error => setError(errorText(error))).finally(() => setBusy(false)); }}>{t('Save processing settings', '保存处理设置')}</Button>
       <Button tone="secondary" disabled={disabled || busy} onClick={() => patch({ ...DEFAULT_BUSINESS_SETTINGS })}>{t('Restore defaults', '恢复默认设置')}</Button>
       {dirty && <span>{t('Starting a task also saves these settings.', '开始处理时也会保存这些设置。')}</span>}</div>

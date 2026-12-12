@@ -14,10 +14,10 @@ import { ModelOperations } from './model-operations.js';
 import { extractNimiErrorFields } from '@nimiplatform/sdk/types';
 import { isMissingJob, retainedJob } from './job-recovery.js';
 import { currentSubtitleRevision, subtitleFiles, subtitleKey, subtitleIssues, subtitleOutputs, SUBTITLE_FILES, SUBTITLE_LIMIT, type SubtitleReview, type SubtitleSaveInput } from './subtitles.js';
-import { projectModels } from './ai-slots.js';
+import { modelSetupMessage, projectModels } from './ai-slots.js';
 import { businessSettings, DEFAULT_BUSINESS_SETTINGS, LEGACY_DEFAULT_BUSINESS_SETTINGS, pythonBusinessSettings, translationSettings, validateBusinessSettings, validSourceLanguage, type BusinessSettings } from './business-settings.js';
 
-type Services = { storage: NimiLocalAppClient['storage']; aiConfig: Pick<NimiLocalAppClient['aiConfig'], 'get'>; ai: Pick<NimiLocalAppAIConsumptionClient, 'scenarioJobs' | 'text' | 'artifacts'> };
+type Services = { storage: NimiLocalAppClient['storage']; aiConfig: Pick<NimiLocalAppClient['aiConfig'], 'get' | 'listOptions'>; ai: Pick<NimiLocalAppAIConsumptionClient, 'scenarioJobs' | 'text' | 'artifacts'> };
 type Activity = { runId: string; epoch: number; abort: AbortController; pause: boolean; runtimeJobId?: string; done?: Promise<void> };
 type Prepared = { chunks: { file: string; offsetSeconds: number; durationSeconds: number }[]; sampleRateHz: number; channels: number };
 type Consumed = { status: 'transcribed' | 'no-speech'; language: string; sourceLanguage: string; reportedLanguages: string[]; unreportedLanguageChunks: number; wordCount: number; text: string; files: string[] };
@@ -846,7 +846,7 @@ export class Projects {
     const snapshot = await this.services.aiConfig.get({ slotId });
     const selection = snapshot.effectiveSelections.find(item => item.capabilityContract === capability);
     if (!selection || selection.state !== 'ready' || !selection.resource) {
-      throw new Error(`Choose an available model for ${task} using the Nimi button at the edge of the window.`);
+      throw new Error(modelSetupMessage(task));
     }
     // Cache lineage only. Runtime still selects the execution resource itself.
     return JSON.stringify({ intent: snapshot.config?.capabilities.find(item => item.capabilityContract === capability), resource: selection.resource });

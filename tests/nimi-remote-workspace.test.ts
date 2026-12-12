@@ -1,4 +1,6 @@
 import test from 'node:test';
+import type { NimiAppSessionSnapshot } from '@nimiplatform/app-shell';
+import { workspaceAccess, remoteLocale } from '../src-web/workspace-access.ts';
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import { createHash } from 'node:crypto';
@@ -359,4 +361,31 @@ test('rejects project.download-url over the remote tunnel (PC desktop local only
   } finally {
     await f.close();
   }
+});
+
+test('a retained browser view survives a PC disconnect but not source revocation or account change', () => {
+  const controller = new AbortController();
+  const snapshot = {
+    identity: { status: 'signed-in', signal: controller.signal, user: { accountId: 'a' }, viewKey: 'mobile-identity' },
+    runtime: { status: 'connected', scope: { viewKey: 'first' } },
+    webView: { viewKey: 'approved-workspace', scope: null },
+    pendingRevocation: false,
+  } as unknown as NimiAppSessionSnapshot;
+  const admitted = workspaceAccess(snapshot, 'web')!;
+  assert.equal(admitted.scope?.viewKey, 'first');
+  const disconnect = { ...snapshot, runtime: { status: 'recovering' as const } };
+  assert.equal(workspaceAccess(disconnect, 'web')?.key, admitted.key);
+  assert.equal(workspaceAccess(disconnect, 'web')?.scope, null);
+  assert.equal(workspaceAccess({ ...disconnect, webView: null }, 'web'), null);
+  assert.equal(workspaceAccess({ ...disconnect, webView: null }, 'android')?.key, 'mobile-identity');
+  assert.equal(workspaceAccess({ ...snapshot, pendingRevocation: true }, 'android'), null);
+  assert.notEqual(workspaceAccess({ ...snapshot, webView: { viewKey: 'next', scope: null } }, 'web')?.key, admitted.key);
+  controller.abort();
+  assert.equal(workspaceAccess(snapshot, 'web'), null);
+});
+
+test('the remote language honors a supported URL language before the browser preference', () => {
+  assert.equal(remoteLocale(new URL('https://example.test/?lang=zh-CN'), 'en'), 'zh');
+  assert.equal(remoteLocale(new URL('https://example.test/?lang=en'), 'zh-CN'), 'en');
+  assert.equal(remoteLocale(new URL('https://example.test/?lang=other'), 'zh-CN'), 'zh');
 });

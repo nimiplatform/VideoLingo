@@ -6,6 +6,7 @@ import appIcon from '../docs/public/web-app-manifest-512x512.png';
 import { Workspace } from '../src-component/component.js';
 import { VideoLingoPlatformProvider } from '../src-component/platform.js';
 import type { FileChoiceIntent, WorkspaceDrafts, WorkspaceFiles } from '../src-component/workspace-files.js';
+import { workspaceAccess, remoteLocale } from './workspace-access.js';
 import { IdentityFiles } from './identity-files.js';
 import { createTunnelVideoLingoPlatform } from './tunnel-platform.js';
 import '../src-component/styles.css';
@@ -24,6 +25,9 @@ function IdentityWorkspace({
   identitySignal: AbortSignal;
   scope: NimiAppScope | null;
 }) {
+  const [view] = useState(() => new AbortController());
+  const signal = useMemo(() => AbortSignal.any([identitySignal, view.signal]), [identitySignal, view]);
+  useEffect(() => () => view.abort(), [view]);
   const input = useRef<HTMLInputElement>(null);
   const [saved, setSaved] = useState('');
   const [mountedOnce, setMountedOnce] = useState(Boolean(scope));
@@ -38,21 +42,21 @@ function IdentityWorkspace({
 
   const reportSave = useMemo(
     () => (message: string) => {
-      if (!identitySignal.aborted) setSaved(message);
+      if (!signal.aborted) setSaved(message);
     },
-    [identitySignal],
+    [signal],
   );
 
   const files = useMemo(
     () =>
-      new IdentityFiles(identitySignal, (intent: FileChoiceIntent) => {
+      new IdentityFiles(signal, (intent: FileChoiceIntent) => {
         const element = input.current;
         if (!element) throw new Error('File selection is unavailable');
         element.accept = intent.accept;
         element.multiple = intent.multiple;
         element.click();
       }),
-    [identitySignal],
+    [signal],
   );
 
   useSyncExternalStore(files.subscribe, files.getRevision);
@@ -204,9 +208,16 @@ function IdentityWorkspace({
 }
 
 function RemoteShell({ kind }: { kind: 'web' | 'android' }) {
-  const [locale, setLocale] = useState<'zh' | 'en'>(navigator.language.startsWith('zh') ? 'zh' : 'en');
+  const [locale, setLocale] = useState(() => remoteLocale(new URL(location.href), navigator.language));
   const [snapshot, setSnapshot] = useState<NimiAppSessionSnapshot | null>(null);
-  const [scope, setScope] = useState<NimiAppScope | null>(null);
+  useEffect(() => {
+    const url = new URL(location.href);
+    if (url.searchParams.has('lang') && url.searchParams.get('lang') !== locale) {
+      url.searchParams.set('lang', locale);
+      history.replaceState(history.state, '', url);
+    }
+    document.documentElement.lang = locale;
+  }, [locale]);
   const zh = locale === 'zh';
 
   useEffect(() => {
@@ -216,26 +227,20 @@ function RemoteShell({ kind }: { kind: 'web' | 'android' }) {
     void waitForNimiShell({ signal: controller.signal })
       .then((shell) => {
         if (controller.signal.aborted) return;
+        let revoked = false;
         const sync = () => {
-          setSnapshot(shell.snapshot);
-          setScope(shell.scope);
+          if (shell.scope && !shell.scope.signal.aborted) revoked = false;
+          setSnapshot(revoked ? null : shell.snapshot);
         };
+        const revoke = () => { revoked = true; setSnapshot(null); };
         sync();
-        const onState = () => sync();
-        const onScope = (event: Event) => {
-          const detail = (event as CustomEvent<{ scope?: NimiAppScope | null }>).detail;
-          setSnapshot(shell.snapshot);
-          setScope(detail?.scope ?? shell.scope);
-        };
-        shell.addEventListener('nimi:state-change', onState);
-        shell.addEventListener('nimi:scope-change', onScope);
-        shell.addEventListener('nimi:disconnected', onState);
-        shell.addEventListener('nimi:revoked', onState);
+        shell.addEventListener('nimi:state-change', sync);
+        shell.addEventListener('nimi:scope-change', sync);
+        shell.addEventListener('nimi:revoked', revoke);
         cleanup = () => {
-          shell.removeEventListener('nimi:state-change', onState);
-          shell.removeEventListener('nimi:scope-change', onScope);
-          shell.removeEventListener('nimi:disconnected', onState);
-          shell.removeEventListener('nimi:revoked', onState);
+          shell.removeEventListener('nimi:state-change', sync);
+          shell.removeEventListener('nimi:scope-change', sync);
+          shell.removeEventListener('nimi:revoked', revoke);
         };
       })
       .catch(() => undefined);
@@ -246,7 +251,7 @@ function RemoteShell({ kind }: { kind: 'web' | 'android' }) {
     };
   }, []);
 
-  const identity = snapshot?.identity.status === 'signed-in' ? snapshot.identity : null;
+  const access = workspaceAccess(snapshot, kind);
 
   return (
     <div className="vl-remote-shell">
@@ -261,19 +266,20 @@ function RemoteShell({ kind }: { kind: 'web' | 'android' }) {
           </Button>
         </div>
       </header>
-      {identity ? (
+      {access ? (
         <IdentityWorkspace
-          key={identity.viewKey}
+          key={access.key}
           kind={kind}
           locale={locale}
-          identityKey={identity.viewKey}
-          identitySignal={identity.signal}
-          scope={scope}
+          identityKey={access.key}
+          identitySignal={access.signal}
+          scope={access.scope}
         />
       ) : (
         <p role="status" className="vl-remote-note">
-          {zh
-            ? '请先登录 Nimi 账号以连接你主电脑上的 VideoLingo 工作区。'
+          {snapshot?.identity.status === 'signed-in'
+            ? (zh ? '请在 Nimi 中连接电脑并允许访问 VideoLingo。' : 'Connect your PC and allow access to VideoLingo in Nimi.')
+            : zh ? '请先登录 Nimi 账号以连接你主电脑上的 VideoLingo 工作区。'
             : 'Sign in with your Nimi account to connect to VideoLingo on your primary PC.'}
         </p>
       )}

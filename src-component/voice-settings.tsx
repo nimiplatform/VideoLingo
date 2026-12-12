@@ -3,34 +3,51 @@ import React, { useEffect, useState } from 'react';
 import { Button } from '@nimiplatform/kit/ui';
 import type { VideoLingoPlatform } from './platform.js';
 import { errorText, type DubbingInput, type VideoLingoProject } from '../src-electron/project-types.js';
+import { voiceSelection, type PresetList } from './voice-selection.js';
 import { translator } from './localization.js';
 
-export function VoiceSettings({ project, value, change, platform, locale, disabled, onBusy, inputScope = 'project' }: {
+export function usePresetVoices(platform: VideoLingoPlatform, enabled: boolean) {
+  const [revision, setRevision] = useState(0);
+  const [list, setList] = useState<PresetList>({});
+  const reload = () => { setList({}); setRevision(current => current + 1); };
+  useEffect(() => {
+    if (!enabled) { setList({}); return; }
+    const onChange = (event: Event) => {
+      if ((event as CustomEvent<{ slotId: string }>).detail.slotId === 'speech') reload();
+    };
+    document.addEventListener('nimi:slot-change', onChange);
+    return () => document.removeEventListener('nimi:slot-change', onChange);
+  }, [enabled]);
+  useEffect(() => {
+    if (!enabled) return;
+    let active = true;
+    setList({});
+    void platform.listVoices('preset').then(voices => {
+      if (active) setList({ voices });
+    }).catch(error => { if (active) setList({ error: errorText(error) }); });
+    return () => { active = false; };
+  }, [platform, enabled, revision]);
+  return { ...list, reload };
+}
+
+export function VoiceSettings({ project, value, change, platform, presets, locale, disabled, onBusy, inputScope = 'project' }: {
   project: VideoLingoProject; value: DubbingInput; change: (value: DubbingInput) => void; platform: VideoLingoPlatform;
-  inputScope?: string; locale: string; disabled: boolean; onBusy?: (busy: boolean) => void;
+  presets: ReturnType<typeof usePresetVoices>; inputScope?: string; locale: string; disabled: boolean; onBusy?: (busy: boolean) => void;
 }) {
   const t = translator(locale), patch = (fields: Partial<DubbingInput>) => change({ ...value, ...fields });
-  const [voices, setVoices] = useState<{ id: string; label: string }[]>([]);
+  const [assets, setAssets] = useState<{ id: string; label: string }[]>([]);
   const [refresh, setRefresh] = useState(0), [busy, setBusy] = useState(false), [error, setError] = useState('');
   const [referenceUrl, setReferenceUrl] = useState('');
   useEffect(() => { onBusy?.(busy); }, [busy, onBusy]);
+  const voices = value.voiceKind === 'preset' ? presets.voices ?? [] : assets;
+  const selection = voiceSelection(value, presets);
   useEffect(() => {
-    if (value.voiceKind !== 'preset') return;
-    const refreshSpeechVoices = (event: Event) => {
-      if ((event as CustomEvent<{ slotId: string }>).detail.slotId === 'speech') {
-        setRefresh(previous => previous + 1);
-      }
-    };
-    document.addEventListener('nimi:slot-change', refreshSpeechVoices);
-    return () => document.removeEventListener('nimi:slot-change', refreshSpeechVoices);
-  }, [value.voiceKind]);
-  useEffect(() => {
-    let active = true; setVoices([]); setError('');
-    const load = async () => {
-      if (value.voiceKind === 'preset' || value.voiceKind === 'asset') return platform.listVoices(value.voiceKind);
-      return [];
-    };
-    void load().then(result => { if (active) setVoices(result); }).catch(error => { if (active) setError(errorText(error)); });
+    let active = true;
+    setAssets([]); setError('');
+    if (value.voiceKind === 'asset') {
+      void platform.listVoices('asset').then(result => { if (active) setAssets(result); })
+        .catch(error => { if (active) setError(errorText(error)); });
+    }
     return () => { active = false; };
   }, [value.voiceKind, refresh, platform]);
   useEffect(() => {
@@ -47,12 +64,15 @@ export function VoiceSettings({ project, value, change, platform, locale, disabl
       onChange={event => patch({ voiceKind: event.target.value as DubbingInput['voiceKind'], voiceId: '', referenceMode: value.referenceMode || 'first' })}>
       <option value="preset">{t('Preset voice', '预置声音')}</option><option value="asset">{t('Saved voice', '已有音色')}</option>
       <option value="reference">{t('Create from reference', '从参考音频创建')}</option></select></label>
-      {value.voiceKind !== 'reference' && <><select aria-label="dubbing-voice" value={value.voiceId || ''} disabled={disabled || busy} onChange={event => patch({ voiceId: event.target.value })}>
+      {value.voiceKind !== 'reference' && <><select aria-label="dubbing-voice" aria-invalid={selection === 'unavailable'} value={value.voiceId || ''} disabled={disabled || busy || selection === 'loading'} onChange={event => patch({ voiceId: event.target.value })}>
         <option value="">{t('Choose a voice', '选择音色')}</option>
-        {value.voiceId && !voices.some(voice => voice.id === value.voiceId) && <option value={value.voiceId}>{t('Saved selection', '已保存选择')} · {value.voiceId}</option>}
+        {value.voiceId && !voices.some(voice => voice.id === value.voiceId) && <option disabled value={value.voiceId}>{value.voiceId}</option>}
         {voices.map(voice => <option key={voice.id} value={voice.id}>{voice.label}</option>)}</select>
-        <Button tone="secondary" disabled={busy} onClick={() => setRefresh(x => x + 1)}>{t('Refresh voices', '刷新音色')}</Button></>}
+        <Button tone="secondary" disabled={busy || disabled || selection === 'loading'} onClick={() => value.voiceKind === 'preset' ? presets.reload() : setRefresh(x => x + 1)}>{t('Refresh voices', '刷新音色')}</Button></>}
     </div>
+    {selection === 'loading' && <p role="status">{t('Checking preset voices…', '正在检查预置音色…')}</p>}
+    {selection === 'error' && <p role="alert" className="vl-error">{t('Unable to check voices. Refresh to try again.', '无法核对音色，请刷新重试。')} {presets.error}</p>}
+    {selection === 'unavailable' && <p role="alert" className="vl-error">{t('This model does not offer the selected voice. Choose another preset or voice mode.', '当前模型不提供所选音色，请重新选择音色或切换声音模式。')}</p>}
     {value.voiceKind === 'reference' && <>
       <div className="vl-row"><label>{t('Reference mode', '参考方式')} <select aria-label="dubbing-reference-mode" value={value.referenceMode || 'first'} disabled={disabled || busy}
         onChange={event => patch({ referenceMode: event.target.value as DubbingInput['referenceMode'] })}>

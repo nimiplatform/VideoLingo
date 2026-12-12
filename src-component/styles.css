@@ -1,6 +1,9 @@
-@import 'tailwindcss';
+@import 'tailwindcss' source(none);
 @import '@nimiplatform/kit/ui/styles.css';
 @import '@nimiplatform/kit/ui/themes/light.css';
+@source './';
+@source '../src-web';
+@source '../src-mobile';
 @source '../node_modules/@nimiplatform/kit/dist/**/*.{js,mjs}';
 .vl-workspace { font: 15px/1.5 system-ui, sans-serif; color: #172a31; --nimi-color-text: #172a31; }
 .vl-workspace [hidden] { display: none !important; }

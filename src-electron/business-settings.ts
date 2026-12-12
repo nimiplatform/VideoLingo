@@ -59,6 +59,10 @@ export function businessSettings(project: { settings?: BusinessSettings; languag
       ...(project.translation.input.customTermsAssetPath ? { customTermsAssetPath: project.translation.input.customTermsAssetPath } : {}) } : {}) };
 }
 
+export function processingSettings(project: Parameters<typeof businessSettings>[0] & { id: string }, drafts: Record<string, BusinessSettings>) {
+  return drafts[project.id] ?? businessSettings(project);
+}
+
 export function translationInput(settings: BusinessSettings) {
   return { targetLanguage: settings.targetLanguage, reflect: settings.reflect,
     ...(settings.customTermsAssetPath ? { customTermsAssetPath: settings.customTermsAssetPath } : {}) };

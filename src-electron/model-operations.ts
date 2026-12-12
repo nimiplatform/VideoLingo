@@ -10,7 +10,7 @@ import type { NimiLocalAppAIConsumptionClient, NimiLocalAppClient, NimiLocalAppS
 import type { WorkerModelHandlers } from './media-worker.js';
 import { retainedJob } from './job-recovery.js';
 
-type Services = { ai: Pick<NimiLocalAppAIConsumptionClient, 'text' | 'scenarioJobs' | 'artifacts'>; storage: NimiLocalAppClient['storage'] };
+type Services = { aiConfig: Pick<NimiLocalAppClient['aiConfig'], 'listOptions'>; ai: Pick<NimiLocalAppAIConsumptionClient, 'text' | 'scenarioJobs' | 'artifacts'>; storage: NimiLocalAppClient['storage'] };
 export type ModelOperationContext = {
   workspace: string; assetPrefix: string; signal: AbortSignal; guard: () => void;
   onJob: (id: string, kind: string) => Promise<void>;
@@ -94,10 +94,10 @@ export class ModelOperations {
 
   private async job(
     spec: NimiLocalAppScenarioJobSpec,
+    slotId: 'annotate' | 'speech' | 'voice',
     existingId?: string,
     remember?: (id: string) => Promise<void>,
     forget?: () => Promise<void>,
-    slotId?: string,
   ) {
     const { signal, guard } = this.context;
     guard(); signal.throwIfAborted();
@@ -105,10 +105,22 @@ export class ModelOperations {
       if (forget) await forget(); else await this.context.onMissingJob?.(id);
     });
     guard(); signal.throwIfAborted();
-    let job = existing && !['failed', 'canceled', 'timeout'].includes(existing.status)
-      ? existing
-      : (await this.services.ai.scenarioJobs.submit(spec, slotId ? { selection: { slotId } } : undefined)).job;
-    const abort = () => { void this.services.ai.scenarioJobs.cancel(job.jobId, 'videolingo-user-canceled').catch(() => {}); };
+    let job = existing;
+    if (!job || ['failed', 'canceled', 'timeout'].includes(job.status)) {
+      // Recovered jobs retain their original selection. Only a new synthesis
+      // needs to check the preset against the current speech model.
+      if (spec.type === 'speech-synthesize' && spec.voiceRef?.type === 'preset') {
+        const preset = spec.voiceRef.id;
+        const list = await this.services.aiConfig.listOptions({ kind: 'preset-voices', slotId: 'speech' });
+        guard(); signal.throwIfAborted();
+        if (list.kind !== 'preset-voices' || !list.options.some(voice => voice.voiceId === preset)) {
+          throw new Error('The selected preset is unavailable for this speech model. Choose another voice.');
+        }
+      }
+      job = (await this.services.ai.scenarioJobs.submit(spec, { selection: { slotId } })).job;
+    }
+    const { jobId } = job;
+    const abort = () => { void this.services.ai.scenarioJobs.cancel(jobId, 'videolingo-user-canceled').catch(() => {}); };
     signal.addEventListener('abort', abort, { once: true });
     try {
       if (signal.aborted) { abort(); signal.throwIfAborted(); }
@@ -144,10 +156,10 @@ export class ModelOperations {
       const spec = { type: 'text-annotate' as const, language: input.language, texts: input.texts as string[] };
       const key = createHash('sha256').update(JSON.stringify(spec)).digest('hex');
       const existingId = jobs[key];
-      const result = await this.job(spec, existingId, async id => { jobs[key] = id; await remember(); }, async () => {
+      const result = await this.job(spec, 'annotate', existingId, async id => { jobs[key] = id; await remember(); }, async () => {
         delete jobs[key];
         if (this.context.onMissingJob) await this.context.onMissingJob(existingId!); else await remember();
-      }, 'annotate');
+      });
       const annotation = result.job.textAnnotation;
       if (!annotation || annotation.documents.length !== spec.texts.length
         || annotation.documents.some((doc, index) => doc.text !== spec.texts[index] || doc.language !== spec.language)) {
@@ -192,13 +204,13 @@ export class ModelOperations {
     try { return await operation; } finally { this.voicePromises.delete(key); }
   }
 
-  private async cachedSpeechJob(key: string, spec: NimiLocalAppScenarioJobSpec, slotId: string) {
+  private async cachedSpeechJob(key: string, spec: NimiLocalAppScenarioJobSpec, slotId: 'speech' | 'voice') {
     const cache = this.context.speechCache;
     const previous = cache?.jobs[key];
-    return this.job(spec, previous, async id => { if (cache) cache.jobs[key] = id; await this.context.saveSpeechCache?.(); }, async () => {
+    return this.job(spec, slotId, previous, async id => { if (cache) cache.jobs[key] = id; await this.context.saveSpeechCache?.(); }, async () => {
       if (cache) delete cache.jobs[key];
       await this.context.onMissingJob?.(previous!); await this.context.saveSpeechCache?.();
-    }, slotId);
+    });
   }
 
   private async speech(input: Record<string, unknown>) {
