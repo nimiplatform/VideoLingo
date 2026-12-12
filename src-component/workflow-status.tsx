@@ -1,4 +1,4 @@
-import { translator } from './localization.js';
+import { subtitleIssue, translator } from './localization.js';
 import React, { useEffect, useState } from 'react';
 import { Button } from '@nimiplatform/kit/ui';
 import type { Batch } from '../src-electron/batches.js';
@@ -31,9 +31,9 @@ export function WorkflowStatus({ workflowId, locale, read, control, onRunning, a
   return <section className="vl-section"><h3>{flow?.purpose === 'dubbing' ? t('Dubbing progress', '配音进度') : t('Subtitle progress', '字幕进度')}</h3>
     <p role="status">{states[flow?.state || 'ready']} · {finished ? order.length : current + 1}/{order.length} · {steps[item?.step || 'transcribe']}</p>
     <progress aria-label={t('Processing steps', '处理步骤')} value={finished ? order.length : current} max={order.length} style={{ width: '100%' }} />
-    {(item?.error || error) && <p className="vl-error" role="alert">{error || item?.error}</p>}
+    {(item?.error || error) && <p className="vl-error" role="alert">{error || (item?.error && subtitleIssue(item.error, t))}</p>}
     {item?.noSpeech && <p>{t('No speech was detected.', '未识别到语音。')}</p>}
-    <div className="vl-row"><Button disabled={busy || !flow || flow.state === 'running' || flow.state === 'completed'} onClick={() => act('resume')}>{t('Resume', '恢复')}</Button>
+    <div className="vl-row"><Button disabled={busy || !flow || flow.state === 'running' || flow.state === 'completed'} onClick={() => act('resume')}>{t('Resume with saved settings', '按原设置继续')}</Button>
       <Button tone="secondary" disabled={busy || flow?.state !== 'running'} onClick={() => act('pause')}>{t('Pause and retain progress', '暂停并保留进度')}</Button>
       <Button tone="secondary" disabled={busy || flow?.state === 'completed'} onClick={() => act('stop')}>{t('Stop', '停止')}</Button></div>
   </section>;

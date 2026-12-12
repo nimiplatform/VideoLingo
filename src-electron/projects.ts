@@ -546,7 +546,10 @@ export class Projects {
       if (settings.vocalEnhancement && (project.separation?.state !== 'completed' || !project.separation.vocalsPath)) throw new Error('Complete vocal enhancement before transcription');
       if (settings.vocalEnhancement && !project.separation!.vocalsPath!.startsWith(`projects/${id}/separation/`)) throw new Error('Vocal enhancement must use this project’s separation result');
       const transcriptionSource = { ...(settings.vocalEnhancement ? { vocalPath: project.separation!.vocalsPath! } : {}), rawSampleRate: settings.rawSampleRate, rawBitrate: settings.rawBitrate };
-      const sourceChanged = JSON.stringify(project.transcriptionSource || { rawSampleRate: 32000, rawBitrate: '128k' }) !== JSON.stringify(transcriptionSource);
+      const previousSource = project.transcriptionSource;
+      const sourceChanged = previousSource?.vocalPath !== transcriptionSource.vocalPath
+        || (previousSource?.rawSampleRate ?? 32000) !== transcriptionSource.rawSampleRate
+        || (previousSource?.rawBitrate ?? '128k') !== transcriptionSource.rawBitrate;
       const priorJobId = project.runtimeJobId;
       const existing = await this.mediaJob(project, 'transcribe', this.epoch);
       const expired = !!priorJobId && project.invalidatedJobIds?.includes(priorJobId);
@@ -557,7 +560,12 @@ export class Projects {
       const selectionKey = reusable ? project.selectionKey! : await this.selectionKey('audio.transcribe');
       const task: Activity = { runId: randomUUID(), epoch: this.epoch, abort: new AbortController(), pause: false };
       this.activities.set(id, task);
-      if (!reusable && !expired && (sourceChanged || project.languageHint !== languageHint || project.selectionKey !== selectionKey || ['transcribed', 'no-speech'].includes(project.state))) {
+      // An automatic transcript can have timed words but no language. Let the
+      // user supply that metadata without sending the same audio a second time.
+      const completingLanguage = project.state === 'failed' && !project.languageHint && !!languageHint
+        && project.chunks.length > 0 && project.chunks.every(chunk => chunk.resultPath);
+      const changeRecognition = project.languageHint !== languageHint && !completingLanguage;
+      if (!reusable && !expired && (sourceChanged || changeRecognition || project.selectionKey !== selectionKey || ['transcribed', 'no-speech'].includes(project.state))) {
         project.chunks = sourceChanged ? [] : project.chunks.map(({ resultPath: _result, ...chunk }) => chunk);
         project.currentChunk = 0; project.outputPaths = []; delete project.runtimeJobId;
         delete project.transcript; delete project.wordCount; delete project.detectedLanguage; delete project.sourceLanguage; delete project.reportedLanguages; delete project.unreportedLanguageChunks;
@@ -1337,7 +1345,7 @@ export class Projects {
         delete project.runtimeJobId; delete task.runtimeJobId;
         await this.checkpoint(project, task);
       }
-      project.state = 'saving';
+      project.state = 'saving'; project.currentChunk = chunks.length;
       await this.checkpoint(project, task);
       const results: { transcription: NimiLocalAppSpeechTranscript; offsetSeconds: number; durationSeconds: number }[] = [];
       for (const chunk of chunks) {
@@ -1353,7 +1361,7 @@ export class Projects {
       }
       project.state = consumed.status; project.detectedLanguage = consumed.language; project.sourceLanguage = consumed.sourceLanguage; project.reportedLanguages = consumed.reportedLanguages; project.unreportedLanguageChunks = consumed.unreportedLanguageChunks; project.wordCount = consumed.wordCount;
       project.transcript = consumed.text.slice(0, 4000); project.transcriptTruncated = consumed.text.length > 4000;
-      project.outputPaths = outputs; project.currentChunk = chunks.length;
+      project.outputPaths = outputs;
       await this.checkpoint(project, task);
     } catch (error) {
       if (task.epoch === this.epoch) {

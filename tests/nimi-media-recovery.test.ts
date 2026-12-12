@@ -20,7 +20,11 @@ function fixture(kind: 'transcribe' | 'separate', reason: string, channels = 2) 
   if (project.separation) project.separation.chunks = project.chunks.map(({ resultPath: _result, ...chunk }) => chunk);
   let gets = 0, submissions = 0, uploads = 0;
   const app = new Projects({ storage: {
-    readJson: async () => ({ value: structuredClone(project) }), writeJson: async (_: string, value: VideoLingoProject) => { project = structuredClone(value); },
+    readJson: async (file: string) => {
+      if (file === 'completed0') throw new Error('Saved words are missing');
+      return { value: structuredClone(project) };
+    },
+    writeJson: async (_: string, value: VideoLingoProject) => { project = structuredClone(value); },
     assets: { read: async () => ({ body: (async function* () { yield new Uint8Array([1]); })() }) },
   } as never, aiConfig: { get: async (query?: { slotId?: string }) => {
     assert.equal(query?.slotId, expectedSlotId);
@@ -104,3 +108,32 @@ for (const kind of ['transcribe', 'separate'] as const) {
     assert.deepEqual(f.counts(), { gets: 1, submissions: 0 });
   });
 }
+
+test('choosing a missing language reads saved words without uploading the audio again', async () => {
+  const f = fixture('transcribe', 'NOT_FOUND');
+  const project = f.read();
+  project.state = 'failed';
+  project.languageHint = '';
+  delete project.runtimeJobId;
+  project.chunks[1]!.resultPath = 'completed1';
+  project.transcriptionSource = { rawBitrate: '128k', rawSampleRate: 32000 };
+  await f.app.start(id, 'en');
+  await f.app.settled(id);
+  assert.equal(f.uploads(), 0);
+  assert.equal(f.counts().submissions, 0);
+  assert.equal(f.read().languageHint, 'en');
+  assert.match(f.read().error!, /Saved words are missing/);
+});
+
+test('a new language request discards incomplete automatic recognition', async () => {
+  const f = fixture('transcribe', 'NOT_FOUND');
+  const project = f.read();
+  project.state = 'failed';
+  project.languageHint = '';
+  delete project.runtimeJobId;
+  await f.app.start(id, 'en');
+  await f.app.settled(id);
+  assert.equal(f.uploads(), 1);
+  assert.equal(f.counts().submissions, 1);
+  assert.equal(f.read().chunks[0]!.resultPath, undefined);
+});

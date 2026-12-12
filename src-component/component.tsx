@@ -4,7 +4,7 @@ import type { CleanupTarget } from './cleanup-confirmation.js';
 import { uploadProjectMedia } from './upload-media.js';
 import { VoiceSettings } from './voice-settings.js';
 import { dubbingSettingsFor, validateDubbingInput } from '../src-electron/dubbing-settings.js';
-import { translator } from './localization.js';
+import { subtitleIssue, translator } from './localization.js';
 import React, { useEffect, useRef, useState } from 'react';
 import { Button, StatusBadge } from '@nimiplatform/kit/ui';
 import { errorText, isWorking, sourceLanguageFor, type DubbingInput, type TaskSheetRow, type PreviewInput, type VideoLingoProject } from '../src-electron/project-types.js';
@@ -422,7 +422,7 @@ export function Workspace({ locale, connected = true }: { locale: string; connec
           {project.state === 'transcribed' || project.state === 'no-speech' ? t('Transcribe again', '重新转写') : project.chunks.length ? t('Resume transcription', '恢复转写') : t('Start transcription', '开始转写')}</Button>
           <Button tone="secondary" disabled={!transcriptionWorking || busy} onClick={() => void perform(() => task('pause'))}>{t('Pause', '暂停')}</Button>
           <Button tone="secondary" disabled={!transcriptionWorking || busy} onClick={() => void perform(() => task('cancel'))}>{t('Stop', '停止')}</Button></div>
-        {project.error && <p className="vl-error" role="alert">{project.error}</p>}
+        {project.error && <p className="vl-error" role="alert">{subtitleIssue(project.error, t)}</p>}
         {project.transcript && <><p>{project.languageHint ? t('Source language (chosen)', '原文语言（已指定）') : t('Source language (model-reported)', '原文语言（模型报告）')}：{sourceLanguageFor(project)} · {project.wordCount} {t('alignment units', '时间单元')}</p>
           <p>{t('Model-reported languages', '模型报告语言')}：{project.reportedLanguages?.join(', ') || project.detectedLanguage || t('Unreported', '未报告')}{!!project.unreportedLanguageChunks && ` · ${project.unreportedLanguageChunks} ${t('chunks without a language report', '片段未报告语言')}`}</p>
           <textarea aria-label={t('Source transcript', '原文转写')} readOnly value={project.transcript} rows={7} />
@@ -456,7 +456,7 @@ export function Workspace({ locale, connected = true }: { locale: string; connec
         })}>{project.nlp ? t('Resume sentence splitting', '运行或恢复分句') : t('Split subtitle sentences', '字幕分句')}</Button>
           <Button tone="secondary" disabled={project.state !== 'annotating' && !project.nlp?.runtimeJobId} onClick={() => void perform(() => task('cancel'))}>{t('Stop sentence splitting', '停止分句')}</Button></div>
         {project.nlp && <p role="status">{t('Sentence splitting', '分句')}：{project.nlp.state} · {Object.keys(project.nlp.jobs).length} {t('analysis batches', '分析批次')}</p>}
-        {project.nlp?.error && <p className="vl-error" role="alert">{project.nlp.error}</p>}
+        {project.nlp?.error && <p className="vl-error" role="alert">{subtitleIssue(project.nlp.error, t)}</p>}
         {project.nlp?.state === 'completed' && <textarea aria-label={t('Subtitle sentences', '字幕分句结果')} readOnly value={project.nlp.text || ''} rows={6} />}
         {project.nlp?.textTruncated && <p>{t('This is a bounded preview; processing still uses the complete sentence file.', '此处为有限预览，处理仍使用完整分句文件。')}</p>}
       </section>
