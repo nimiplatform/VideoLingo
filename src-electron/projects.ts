@@ -857,6 +857,10 @@ export class Projects {
   }
 
   private async selectionKey(capability: keyof typeof projectModels): Promise<string> {
+    return (await this.modelSelection(capability)).key;
+  }
+
+  private async modelSelection(capability: keyof typeof projectModels) {
     const { slotId, task } = projectModels[capability];
     const snapshot = await this.services.aiConfig.get({ slotId });
     const selection = snapshot.effectiveSelections.find(item => item.capabilityContract === capability);
@@ -864,7 +868,8 @@ export class Projects {
       throw new Error(modelSetupMessage(task));
     }
     // Cache lineage only. Runtime still selects the execution resource itself.
-    return JSON.stringify({ intent: snapshot.config?.capabilities.find(item => item.capabilityContract === capability), resource: selection.resource });
+    const intent = snapshot.config?.capabilities.find(item => item.capabilityContract === capability);
+    return { key: JSON.stringify({ intent, resource: selection.resource }), profile: selection.capabilityProfile };
   }
 
   private async measureDuration(project: VideoLingoProject): Promise<number> {
@@ -1379,7 +1384,8 @@ export class Projects {
         let job = initialJob || await this.mediaJob(project, 'transcribe', task.epoch);
         initialJob = undefined;
         if (!job || ['failed', 'canceled', 'timeout'].includes(job.status)) {
-          if (await this.selectionKey('audio.transcribe') !== project.selectionKey) throw new Error('Speech configuration changed; resume to use the newly selected resource');
+          const { key, profile } = await this.modelSelection('audio.transcribe');
+          if (key !== project.selectionKey) throw new Error('Speech configuration changed; resume to use the newly selected resource');
           const audio = await this.services.storage.assets.read({ relativePath: chunk.assetPath });
           const parts: Uint8Array[] = [];
           let length = 0;
@@ -1395,7 +1401,8 @@ export class Projects {
             {
               type: 'speech-transcribe',
               mimeType: 'audio/wav',
-              language: project.languageHint,
+              // A recording's known language still guides segmentation even when ASR cannot take a hint.
+              language: profile?.detail?.speech?.supportsLanguageSelection === false ? '' : project.languageHint,
               timestamps: true,
               prompt: '',
               responseFormat: '',

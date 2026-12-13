@@ -5,7 +5,7 @@ import { Projects } from '../src-electron/projects.ts';
 import type { VideoLingoProject } from '../src-electron/project-types.ts';
 
 const id = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
-function fixture(kind: 'transcribe' | 'separate', reason: string, channels = 2) {
+function fixture(kind: 'transcribe' | 'separate', reason: string, channels = 2, supportsLanguageSelection?: boolean) {
   const capabilityContract = kind === 'transcribe' ? 'audio.transcribe' : 'audio.separate';
   const expectedSlotId = kind === 'transcribe' ? 'transcribe' : 'separate';
   const resource = { oneofKind: 'local', local: { loadoutRef: 'selection' } };
@@ -19,6 +19,7 @@ function fixture(kind: 'transcribe' | 'separate', reason: string, channels = 2) 
       currentChunk: 1, runtimeJobId: 'expired', pairs: [{ jobId: 'done', vocalsArtifactId: 'v', backgroundArtifactId: 'b', vocalsPath: 'v0', backgroundPath: 'b0', sampleRateHz: 16000, channels: 1 }] } }) };
   if (project.separation) project.separation.chunks = project.chunks.map(({ resultPath: _result, ...chunk }) => chunk);
   let gets = 0, submissions = 0, uploads = 0;
+  const requestedLanguages: string[] = [];
   const app = new Projects({ storage: {
     readJson: async (file: string) => {
       if (file === 'completed0') throw new Error('Saved words are missing');
@@ -28,7 +29,10 @@ function fixture(kind: 'transcribe' | 'separate', reason: string, channels = 2) 
     assets: { read: async () => ({ body: (async function* () { yield new Uint8Array([1]); })() }) },
   } as never, aiConfig: { get: async (query?: { slotId?: string }) => {
     assert.equal(query?.slotId, expectedSlotId);
-    return { config: { capabilities: [intent] }, effectiveSelections: [{ capabilityContract, state: 'ready', resource }] };
+    const capabilityProfile = supportsLanguageSelection === undefined ? undefined : {
+      detail: { oneofKind: 'speech', speech: { supportsLanguageSelection, supportsTimestamps: true } },
+    };
+    return { config: { capabilities: [intent] }, effectiveSelections: [{ capabilityContract, state: 'ready', resource, capabilityProfile }] };
   } } as never,
     ai: { text: {} as never, artifacts: {
       uploadStream: async ({ body, mimeType, signal }: { body: Uint8Array; mimeType: string; signal: AbortSignal }) => {
@@ -59,10 +63,11 @@ function fixture(kind: 'transcribe' | 'separate', reason: string, channels = 2) 
             inputs: [{ role: 'source', mediaKind: 'audio', ref: { artifactId: channels === 1 ? 'stereo-input' : 'owned-separation-input' } }],
           });
         } else {
-          assert.deepEqual(spec, {
+          const { language, ...request } = spec as { language: string };
+          requestedLanguages.push(language);
+          assert.deepEqual(request, {
             type: 'speech-transcribe',
             mimeType: 'audio/wav',
-            language: 'en',
             timestamps: true,
             prompt: '',
             responseFormat: '',
@@ -72,7 +77,7 @@ function fixture(kind: 'transcribe' | 'separate', reason: string, channels = 2) 
         submissions++; throw createNimiError({ message: 'Submission deliberately refused', reasonCode: 'APP_AUTHORIZATION_DENIED', retryable: false });
       },
     } as never } }, process.cwd());
-  return { app, read: () => project, counts: () => ({ gets, submissions }), uploads: () => uploads };
+  return { app, requestedLanguages, read: () => project, counts: () => ({ gets, submissions }), uploads: () => uploads };
 }
 
 test('separation normalizes raw audio before an explicit mono-to-stereo conversion', async () => {
@@ -109,6 +114,22 @@ for (const kind of ['transcribe', 'separate'] as const) {
   });
 }
 
+for (const [supportsLanguageSelection, expected] of [[true, 'en'], [false, '']] as const) {
+  test(`transcription keeps the project language when model language selection is ${supportsLanguageSelection ? 'supported' : 'unavailable'}`, async () => {
+    const f = fixture('transcribe', 'NOT_FOUND', 2, supportsLanguageSelection);
+    const project = f.read();
+    delete project.runtimeJobId;
+    project.state = 'ready';
+    project.languageHint = '';
+    await f.app.start(id, 'en');
+    await f.app.settled(id);
+    assert.deepEqual(f.counts(), { gets: 0, submissions: 1 });
+    assert.deepEqual(f.requestedLanguages, [expected]);
+    assert.equal(f.read().languageHint, 'en');
+    assert.match(f.read().error!, /Submission deliberately refused/);
+  });
+}
+
 test('choosing a missing language reads saved words without uploading the audio again', async () => {
   const f = fixture('transcribe', 'NOT_FOUND');
   const project = f.read();
@@ -135,5 +156,6 @@ test('a new language request discards incomplete automatic recognition', async (
   await f.app.settled(id);
   assert.equal(f.uploads(), 1);
   assert.equal(f.counts().submissions, 1);
+  assert.deepEqual(f.requestedLanguages, ['en']);
   assert.equal(f.read().chunks[0]!.resultPath, undefined);
 });
