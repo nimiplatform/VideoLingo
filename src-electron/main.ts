@@ -88,6 +88,7 @@ void app.whenReady().then(async () => {
       'videolingo.batch.read-task-sheet': ({ payload }) => projects!.readTaskSheet(text(payload.assetPath)),
       'videolingo.project.transcribe': ({ payload }) => projects!.start(text(payload.projectId), text(payload.languageHint)),
       'videolingo.project.separate': ({ payload }) => projects!.separate(text(payload.projectId)),
+      'videolingo.project.source-subtitles': ({ payload }) => projects!.setSourceSubtitles(text(payload.projectId), text(payload.sourceHash), payload.srt, payload.expectedId),
       'videolingo.project.split-nlp': ({ payload }) => projects!.splitNlp(text(payload.projectId)),
       'videolingo.project.translate': ({ payload }) => projects!.translate(text(payload.projectId), payload.input as TranslationInput),
       'videolingo.project.subtitles': ({ payload }) => projects!.subtitles(text(payload.projectId)),

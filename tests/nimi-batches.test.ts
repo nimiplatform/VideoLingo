@@ -26,6 +26,28 @@ function setup() {
   return { data, projects, methods, started, released, make, items };
 }
 
+test('timed source subtitles start at translation, even without ASR or language analysis', async () => {
+  const f = setup(), batches = f.make();
+  f.projects.get(first)!.sourceSubtitles = { id: second, cueCount: 2, durationMs: 3000 };
+  f.methods.translate = async () => { throw new Error('Stopped at translation'); };
+  const batch = await batches.create('Supplied SRT', [{ ...f.items[0]!, vocalEnhancement: true }]);
+  await batches.resume(batch.id);
+  const result = await batches.settled(batch.id);
+  assert.deepEqual(f.started, []);
+  assert.equal(result.items[0]!.step, 'translate');
+  assert.match(result.items[0]!.error!, /Stopped at translation/);
+});
+
+test('an older queue must not silently process a newly attached set of cues', async () => {
+  const f = setup(), batches = f.make();
+  const batch = await batches.create('Before SRT', [f.items[0]!]);
+  f.projects.get(first)!.sourceSubtitles = { id: second, cueCount: 1, durationMs: 2000 };
+  await batches.resume(batch.id);
+  const result = await batches.settled(batch.id);
+  assert.match(result.items[0]!.error!, /queued source subtitles changed/);
+  assert.deepEqual(f.started, []);
+});
+
 test('batch errors remain on their ordered entry and completed entries are skipped on explicit retry', async () => {
   const f = setup();
   // The second entry already has durable business results. No model is called for it.

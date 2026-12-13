@@ -5,6 +5,7 @@ from typing import List, Tuple
 import concurrent.futures
 
 from core._1_ytdlp import find_subtitle_file
+from core.utils.subtitle_table import read_subtitle_table, write_subtitle_table
 from core._3_2_split_meaning import split_sentence
 from core.nimi_bridge import NimiRequestError
 from core.task_runner import StopTask
@@ -147,7 +148,7 @@ def split_source_lines(lines: List[str]) -> List[str]:
 def split_for_sub_main():
     console.print("[bold green]🚀 Start splitting subtitles...[/bold green]")
 
-    df = pd.read_excel(_4_2_TRANSLATION)
+    df = read_subtitle_table(_4_2_TRANSLATION)
     src = df['Source'].tolist()
     trans = df['Translation'].tolist()
 
@@ -155,7 +156,7 @@ def split_for_sub_main():
         # The subtitles of the user keep their lines and their times
         console.print("[cyan]📄 Subtitles of the user: the lines are kept as they are[/cyan]")
         for path in (_5_SPLIT_SUB, _5_REMERGED):
-            pd.DataFrame({'Source': src, 'Translation': trans}).to_excel(path, index=False)
+            write_subtitle_table(df[['Source', 'Translation']], path)
         return
 
     for attempt in range(3):  # 多次切割
@@ -176,8 +177,8 @@ def split_for_sub_main():
     elif len(remerged) > len(src):
         src += [None] * (len(remerged) - len(src))
 
-    pd.DataFrame({'Source': split_src, 'Translation': split_trans}).to_excel(_5_SPLIT_SUB, index=False)
-    pd.DataFrame({'Source': src, 'Translation': remerged}).to_excel(_5_REMERGED, index=False)
+    write_subtitle_table(pd.DataFrame({'Source': split_src, 'Translation': split_trans}), _5_SPLIT_SUB)
+    write_subtitle_table(pd.DataFrame({'Source': src, 'Translation': remerged}), _5_REMERGED)
 
 if __name__ == '__main__':
     split_for_sub_main()

@@ -1,3 +1,4 @@
+from pathlib import Path
 import pandas as pd
 import os
 import re
@@ -6,6 +7,7 @@ from rich.console import Console
 import autocorrect_py as autocorrect
 from core.utils import *
 from core.utils.models import *
+from core.utils.subtitle_table import read_subtitle_table
 console = Console()
 
 SUBTITLE_OUTPUT_CONFIGS = [ 
@@ -20,14 +22,25 @@ AUDIO_SUBTITLE_OUTPUT_CONFIGS = [
     ('trans_subs_for_audio.srt', ['Translation'])
 ]
 
+def read_timing_source():
+    """Input SRT has exact cue times. Only automatic splitting uses ASR words."""
+    from core._1_ytdlp import find_subtitle_file
+    subtitle = find_subtitle_file()
+    if subtitle:
+        from core._2_import_subtitles import read_cues
+        return pd.DataFrame(read_cues(Path(subtitle).read_bytes()), columns=['start', 'end', 'cue'])
+    words = pd.read_excel(_2_CLEANED_CHUNKS)
+    words['text'] = words['text'].str.strip('"').str.strip()
+    return words
+
+
 def convert_to_srt_format(start_time, end_time):
     """Convert time (in seconds) to the format: hours:minutes:seconds,milliseconds"""
     def seconds_to_hmsm(seconds):
-        hours = int(seconds // 3600)
-        minutes = int((seconds % 3600) // 60)
-        seconds = seconds % 60
-        milliseconds = int(seconds * 1000) % 1000
-        return f"{hours:02d}:{minutes:02d}:{int(seconds):02d},{milliseconds:03d}"
+        whole, milliseconds = divmod(round(seconds * 1000), 1000)
+        hours, rest = divmod(whole, 3600)
+        minutes, seconds = divmod(rest, 60)
+        return f"{hours:02d}:{minutes:02d}:{seconds:02d},{milliseconds:03d}"
 
     start_srt = seconds_to_hmsm(start_time)
     end_srt = seconds_to_hmsm(end_time)
@@ -116,21 +129,21 @@ def align_timestamp(df_text, df_translate, subtitle_output_configs: list, output
     """Align timestamps and add a new timestamp column to df_translate"""
     df_trans_time = df_translate.copy()
 
-    # Assign an ID to each word in df_text['text'] and create a new DataFrame
-    words = df_text['text'].str.split(expand=True).stack().reset_index(level=1, drop=True).reset_index()
-    words.columns = ['id', 'word']
-    words['id'] = words['id'].astype(int)
-
-    # Process timestamps ⏰
-    time_stamp_list = get_sentence_timestamps(df_text, df_translate)
+    if 'cue' in df_text:
+        if df_translate['Source'].astype(str).tolist() != df_text['cue'].tolist():
+            raise ValueError('The translated rows no longer correspond to the source subtitles')
+        time_stamp_list = list(zip(df_text['start'], df_text['end']))
+    else:
+        time_stamp_list = get_sentence_timestamps(df_text, df_translate)
     df_trans_time['timestamp'] = time_stamp_list
     df_trans_time['duration'] = df_trans_time['timestamp'].apply(lambda x: x[1] - x[0])
 
-    # Remove gaps 🕳️
-    for i in range(len(df_trans_time)-1):
-        delta_time = df_trans_time.loc[i+1, 'timestamp'][0] - df_trans_time.loc[i, 'timestamp'][1]
-        if 0 < delta_time < 1:
-            df_trans_time.at[i, 'timestamp'] = (df_trans_time.loc[i, 'timestamp'][0], df_trans_time.loc[i+1, 'timestamp'][0])
+    # Only close short gaps in automatically aligned speech.
+    if 'cue' not in df_text:
+        for i in range(len(df_trans_time)-1):
+            delta_time = df_trans_time.loc[i+1, 'timestamp'][0] - df_trans_time.loc[i, 'timestamp'][1]
+            if 0 < delta_time < 1:
+                df_trans_time.at[i, 'timestamp'] = (df_trans_time.loc[i, 'timestamp'][0], df_trans_time.loc[i+1, 'timestamp'][0])
 
     # Convert start and end timestamps to SRT format
     df_trans_time['timestamp'] = df_trans_time['timestamp'].apply(lambda x: convert_to_srt_format(x[0], x[1]))
@@ -156,8 +169,7 @@ def gen_source_subtitles():
     """Transcription only: `src.srt` from the split sentences, without a translation."""
     from core._1_ytdlp import find_subtitle_file
     from core._5_split_sub import split_source_lines
-    df_text = pd.read_excel(_2_CLEANED_CHUNKS)
-    df_text['text'] = df_text['text'].str.strip('"').str.strip()
+    df_text = read_timing_source()
     with open(_3_2_SPLIT_BY_MEANING, 'r', encoding='utf-8') as f:
         lines = [line.strip() for line in f if line.strip()]
 
@@ -174,16 +186,15 @@ def clean_translation(x):
     return autocorrect.format(cleaned)
 
 def align_timestamp_main():
-    df_text = pd.read_excel(_2_CLEANED_CHUNKS)
-    df_text['text'] = df_text['text'].str.strip('"').str.strip()
-    df_translate = pd.read_excel(_5_SPLIT_SUB)
+    df_text = read_timing_source()
+    df_translate = read_subtitle_table(_5_SPLIT_SUB)
     df_translate['Translation'] = df_translate['Translation'].apply(clean_translation)
     
     align_timestamp(df_text, df_translate, SUBTITLE_OUTPUT_CONFIGS, _OUTPUT_DIR)
     console.print(Panel("[bold green]🎉📝 Subtitles generation completed! Please check in the `output` folder 👀[/bold green]"))
 
     # for audio
-    df_translate_for_audio = pd.read_excel(_5_REMERGED) # use remerged file to avoid unmatched lines when dubbing
+    df_translate_for_audio = read_subtitle_table(_5_REMERGED) # use remerged file to avoid unmatched lines when dubbing
     df_translate_for_audio['Translation'] = df_translate_for_audio['Translation'].apply(clean_translation)
     
     align_timestamp(df_text, df_translate_for_audio, AUDIO_SUBTITLE_OUTPUT_CONFIGS, _AUDIO_DIR)

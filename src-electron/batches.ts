@@ -8,8 +8,11 @@ import { subtitleFiles, subtitleKey } from './subtitles.js';
 import { businessSettings, DEFAULT_BUSINESS_SETTINGS, LEGACY_DEFAULT_BUSINESS_SETTINGS, translationInput, translationSettings, validateBusinessSettings, type BusinessSettings } from './business-settings.js';
 
 export type BatchStep = 'transcribe' | 'nlp' | 'translate' | 'subtitle-video' | 'separate' | 'dub';
+function recognitionSteps(enhance: boolean): BatchStep[] {
+  return enhance ? ['separate', 'transcribe', 'nlp'] : ['transcribe', 'nlp'];
+}
 export type BatchItemInput = { projectId: string; sourceLanguage: string; targetLanguage: string; dubbing?: DubbingInput; burnSubtitles: boolean; vocalEnhancement?: boolean; settings?: BusinessSettings };
-export type BatchItem = BatchItemInput & { id: string; sourceHash: string; title: string; state: 'queued' | 'running' | 'paused' | 'completed' | 'failed';
+export type BatchItem = BatchItemInput & { id: string; sourceHash: string; sourceSubtitleId?: string; title: string; state: 'queued' | 'running' | 'paused' | 'completed' | 'failed';
   step: BatchStep; error?: string; failure?: FailureDetails; noSpeech?: boolean; outputs?: string[] };
 export type Batch = { id: string; title: string; state: 'ready' | 'running' | 'paused' | 'canceled' | 'interrupted' | 'completed' | 'completed-with-errors'; purpose?: 'batch' | 'subtitles' | 'dubbing';
   createdAt: string; updatedAt: string; items: BatchItem[] };
@@ -76,7 +79,9 @@ export class Batches {
         const settings = validateBusinessSettings({ ...businessSettings(project), ...input.settings, sourceLanguage: input.sourceLanguage,
           targetLanguage: input.targetLanguage, burnSubtitles: input.burnSubtitles,
           vocalEnhancement: input.vocalEnhancement ?? input.settings?.vocalEnhancement ?? businessSettings(project).vocalEnhancement });
-        items.push({ ...input, settings, vocalEnhancement: settings.vocalEnhancement, id: randomUUID(), sourceHash: project.source.sha256, title: project.title, state: 'queued', step: 'transcribe' });
+        const sourceSubtitleId = project.sourceSubtitles?.id;
+        items.push({ ...input, settings, vocalEnhancement: settings.vocalEnhancement, id: randomUUID(), sourceHash: project.source.sha256,
+          sourceSubtitleId, title: project.title, state: 'queued', step: sourceSubtitleId ? 'translate' : 'transcribe' });
       }
       const batch: Batch = { id: randomUUID(), title: title.trim().slice(0, 120) || 'Batch', purpose, state: 'ready', createdAt: now, updatedAt: now, items };
       const ids = await this.ids(); await this.save(batch, epoch, 'all'); await this.storage.writeJson('batches/index.json', [...ids, batch.id]);
@@ -98,7 +103,7 @@ export class Batches {
       const prior = await this.get(project.workflowId);
       const entry = prior.items[0];
       if (prior.purpose === purpose && prior.items.length === 1 && entry?.projectId === id && prior.state !== 'completed'
-        && entry.sourceLanguage === input.sourceLanguage && entry.targetLanguage === input.targetLanguage
+        && entry.sourceSubtitleId === project.sourceSubtitles?.id && entry.sourceLanguage === input.sourceLanguage && entry.targetLanguage === input.targetLanguage
         && entry.burnSubtitles === input.burnSubtitles && !!entry.vocalEnhancement === !!input.vocalEnhancement
         && Object.keys({ ...entry.settings, ...settings }).every(key => key === 'burnSubtitles'
           || entry.settings?.[key as keyof BusinessSettings] === settings[key as keyof BusinessSettings])
@@ -157,9 +162,10 @@ export class Batches {
       try {
         let project = await this.projects.get(item.projectId);
         if (project.source?.sha256 !== item.sourceHash) throw new Error('The queued source changed; create a new batch entry');
+        if (item.sourceSubtitleId !== project.sourceSubtitles?.id) throw new Error('The queued source subtitles changed; create a new batch entry');
         const settings = validateBusinessSettings({ ...(item.settings || businessSettings(project)), sourceLanguage: item.sourceLanguage, targetLanguage: item.targetLanguage });
         const steps: BatchStep[] = batch.purpose === 'dubbing' ? ['separate', 'dub']
-          : [...(settings.vocalEnhancement ? ['separate' as const] : []), 'transcribe', 'nlp', 'translate', ...(item.burnSubtitles && !project.source?.mediaType.startsWith('audio/') ? ['subtitle-video' as const] : []), ...(item.dubbing ? ['separate' as const, 'dub' as const] : [])];
+          : [...(item.sourceSubtitleId ? [] : recognitionSteps(settings.vocalEnhancement)), 'translate', ...(item.burnSubtitles && !project.source?.mediaType.startsWith('audio/') ? ['subtitle-video' as const] : []), ...(item.dubbing ? ['separate' as const, 'dub' as const] : [])];
         for (const step of steps) {
           if (task.pause) break;
           this.guard(task.epoch); item.step = step; await this.save(batch, task.epoch, item);
@@ -179,6 +185,7 @@ export class Batches {
             if (!task.pause && project.nlp?.state !== 'completed') stageFailed(project.nlp?.error || 'Sentence splitting did not complete', project.nlp?.failure);
           } else if (step === 'translate') {
             if (project.translation?.state !== 'completed' || project.translation.input.targetLanguage !== item.targetLanguage
+              || (project.sourceSubtitles && project.translation.settings?.sourceLanguage !== settings.sourceLanguage)
               || project.translation.input.reflect !== settings.reflect || (project.translation.input.customTermsAssetPath || '') !== (settings.customTermsAssetPath || '')
               || JSON.stringify(translationSettings(project.translation.settings || LEGACY_DEFAULT_BUSINESS_SETTINGS)) !== JSON.stringify(translationSettings(settings))) {
               project = await this.finishStage(this.projects.translate(item.projectId, translationInput(settings), batch.id, settings), item.projectId, batch.id, task);

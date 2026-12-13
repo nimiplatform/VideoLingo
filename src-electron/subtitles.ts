@@ -32,6 +32,20 @@ export function formatSrt(cues: SubtitleCue[]): string {
   return cues.map((cue, index) => `${index + 1}\n${time(cue.start)} --> ${time(cue.end)}\n${cue.text}\n`).join('\n');
 }
 
+export function sourceSubtitleCues(text: string, durationMs: number): SubtitleCue[] {
+  const cues = parseSrt(text);
+  if (!Number.isFinite(durationMs) || durationMs <= 0) throw new Error('The source media duration is unavailable');
+  for (const [i, cue] of cues.entries()) {
+    if (cue.start >= cue.end || cue.end > durationMs || (i && cue.start < cues[i - 1]!.end)) {
+      throw new Error(`Check source subtitle #${i + 1}: cues must be ordered, non-overlapping and within the media duration`);
+    }
+    // Keep one authored cue per translation line, even when a subtitle wraps.
+    cue.text = cue.text.replace(/<[^>]*>|\{\\[^}]*\}/gu, '').replace(/\s+/gu, ' ').trim();
+    if (!/[\p{L}\p{N}]/u.test(cue.text)) throw new Error(`Source subtitle #${i + 1} has no words to translate`);
+  }
+  return cues;
+}
+
 export function subtitleIssues(content: SubtitleContent, durationMs: number, kinds: readonly ('display' | 'dubbing')[] = ['display', 'dubbing']): string[] {
   if (!Number.isFinite(durationMs) || durationMs <= 0) throw new Error('The source media duration is unavailable');
   const issues: string[] = [];

@@ -67,6 +67,7 @@ const ALLOWED_COMMANDS = new Set([
   'batch.read-task-sheet',
   'project.transcribe',
   'project.separate',
+  'project.source-subtitles',
   'project.split-nlp',
   'project.translate',
   'project.save-subtitles',
@@ -235,6 +236,7 @@ export async function createVideoLingoTunnelServer(options: {
       case 'batch.read-task-sheet': return options.projects.readTaskSheet(text(payload.assetPath));
       case 'project.transcribe': return options.projects.start(id(), text(payload.languageHint));
       case 'project.separate': return options.projects.separate(id());
+      case 'project.source-subtitles': return options.projects.setSourceSubtitles(id(), payload.sourceHash, payload.srt, payload.expectedId);
       case 'project.split-nlp': return options.projects.splitNlp(id());
       case 'project.translate': return options.projects.translate(id(), payload.input as TranslationInput);
       case 'project.subtitles': return options.projects.subtitles(id());

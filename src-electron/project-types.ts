@@ -71,6 +71,7 @@ export type VideoLingoProject = {
   transcriptionSource?: { vocalPath?: string; rawSampleRate: number; rawBitrate: string };
   separation?: SeparationStage;
   preview?: PreviewStage;
+  sourceSubtitles?: { id: string; cueCount: number; durationMs: number };
   nlp?: NlpStage;
   translation?: TranslationStage;
   subtitleRevision?: { translationKey: string; revision: string; savedAt: string; files: Record<string, string> };

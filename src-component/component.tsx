@@ -17,7 +17,7 @@ import { ProcessingSettings } from './processing-settings.js';
 import { SubtitleIssue, WorkflowStatus } from './workflow-status.js';
 import { processingSettings, translationInput, type BusinessSettings } from '../src-electron/business-settings.js';
 import type { Batch } from '../src-electron/batches.js';
-import { subtitleKey } from '../src-electron/subtitles.js';
+import { subtitleKey, SUBTITLE_LIMIT } from '../src-electron/subtitles.js';
 import './styles.css';
 
 import { useVideoLingoPlatform } from './platform.js';
@@ -103,7 +103,7 @@ function TranslationPanel({ project, locale, disabled, run, cancel, download }: 
   const t = translator(locale);
   const stage = project.translation;
   return <section className="vl-section"><h3>{t('Translate and make subtitles', '翻译与制作字幕')}</h3>
-    <div className="vl-row"><Button disabled={disabled || project.nlp?.state !== 'completed'} onClick={() => void run()}>{t('Run or resume translation', '运行或恢复翻译')}</Button>
+    <div className="vl-row"><Button disabled={disabled || (!project.sourceSubtitles && project.nlp?.state !== 'completed')} onClick={() => void run()}>{t('Run or resume translation', '运行或恢复翻译')}</Button>
       <Button tone="secondary" disabled={project.state !== 'translating' && !stage?.runtimeJobId} onClick={() => void cancel()}>{t('Stop translation', '停止翻译')}</Button></div>
     {stage && <p role="status">{t('Translation', '翻译')}：{stage.state} · {stage.completedSteps.length} / 5 · {stage.step || ''}</p>}
     {stage?.error && <p className="vl-error" role="alert">{stage.error}</p>}
@@ -265,6 +265,17 @@ export function Workspace({ locale, connected = true }: { locale: string; connec
     });
     return settings;
   };
+  const useSubtitleFile = (file: File | null) => perform(async () => {
+    if (!project?.source) return;
+    const settings = processingSettings(project, drafts);
+    if (file && !settings.sourceLanguage) throw new Error(t('Choose the source language under Subtitle settings first.', '请先在字幕设置中指定原文语种。'));
+    if (file && (!file.size || file.size > SUBTITLE_LIMIT)) throw new Error(t('Choose a non-empty SRT up to 256 KiB.', '请选择非空且不超过 256 KiB 的 SRT 文件。'));
+    const srt = file ? new TextDecoder('utf-8', { fatal: true }).decode(await file.arrayBuffer()) : null;
+    if (file && drafts[project.id]) await saveSettings(project, settings);
+    const value = await command<VideoLingoProject>('project.source-subtitles', { projectId: project.id, sourceHash: project.source.sha256, srt, expectedId: project.sourceSubtitles?.id });
+    if (selectedId.current === project.id) setProject(value);
+    setProjects(previous => previous.map(item => item.id === value.id ? value : item));
+  });
   const task = async (action: 'transcribe' | 'pause' | 'cancel') => {
     if (!project) return;
     const id = project.id;
@@ -411,7 +422,19 @@ export function Workspace({ locale, connected = true }: { locale: string; connec
         </section>
       )}
       <section className="vl-section"><h3>{t('b. Translate and generate subtitles', 'b. 翻译与生成字幕')}</h3>
-        <p>{t('Recognition, sentence splitting, translation and timestamp alignment run in order. If enabled, subtitles are then burned into the video.', '按顺序完成识别、分句、翻译和时间对齐；启用烧录时接着生成字幕视频。')}</p>
+        {project.sourceSubtitles ? <>
+          <p role="status">{t('Source SRT', '原文字幕')} · {project.sourceSubtitles.cueCount} {t('cues. Translation keeps your cue boundaries and timings.', '条。按原字幕分句和时间码翻译。')}</p>
+          {project.translation?.state !== 'completed' && <Button tone="secondary" disabled={busy || working || !bound || !editable}
+            onClick={() => void useSubtitleFile(null)}>{t('Return to automatic processing', '改回自动处理')}</Button>}
+        </> : <>
+          <p>{t('Recognition, sentence splitting, translation and timestamp alignment run in order. If enabled, subtitles are then burned into the video.', '按顺序完成识别、分句、翻译和时间对齐；启用烧录时接着生成字幕视频。')}</p>
+          {project.source && project.translation?.state !== 'completed' && <details>
+            <summary>{t('Already have timed source subtitles?', '已有带时间码的原文字幕？')}</summary>
+            <p>{t('Choose the spoken language in Subtitle settings, then import a UTF-8 SRT file (up to 256 KiB). Its cues replace automatic recognition and splitting for this project. Any saved transcript stays available.', '在字幕设置中指定原文语种，导入 UTF-8 格式的 SRT（不超过 256 KiB）。翻译将沿用原字幕的分句和时间码，不再识别语音或自动分句。已有转写仍会保留。')}</p>
+            <label>{t('Import source SRT', '导入原文 SRT')} <input type="file" accept=".srt" disabled={busy || working || !bound || !editable}
+              onChange={event => { const file = event.currentTarget.files?.[0]; event.currentTarget.value = ''; if (file) void useSubtitleFile(file); }} /></label>
+          </details>}
+        </>}
         <Button disabled={!bound || busy || working || !project.source || !editable} onClick={() => void perform(async () => {
           const id = project.id;
           await saveSettings(project);
@@ -428,7 +451,7 @@ export function Workspace({ locale, connected = true }: { locale: string; connec
         <div className="vl-row"><StatusBadge>{separationWorking || ['voice-preview', 'translating-preview'].includes(project.state) ? (project.transcript ? labels.transcribed : labels.ready) : labels[project.state] || project.state}</StatusBadge>
         </div>
         {project.chunks.length > 0 && <p>{t('Audio chunks completed', '已完成音频片段')} {project.currentChunk} / {project.chunks.length}</p>}
-        <div className="vl-row"><Button disabled={!project.source || busy || working || !bound || !editable} onClick={() => void perform(() => task('transcribe'))}>
+        <div className="vl-row"><Button disabled={!!project.sourceSubtitles || !project.source || busy || working || !bound || !editable} onClick={() => void perform(() => task('transcribe'))}>
           {project.state === 'transcribed' || project.state === 'no-speech' ? t('Transcribe again', '重新转写') : project.chunks.length ? t('Resume transcription', '恢复转写') : t('Start transcription', '开始转写')}</Button>
           <Button tone="secondary" disabled={!transcriptionWorking || busy} onClick={() => void perform(() => task('pause'))}>{t('Pause', '暂停')}</Button>
           <Button tone="secondary" disabled={!transcriptionWorking || busy} onClick={() => void perform(() => task('cancel'))}>{t('Stop', '停止')}</Button></div>
@@ -459,6 +482,7 @@ export function Workspace({ locale, connected = true }: { locale: string; connec
         </>}
       </section>
       <section className="vl-section"><h3>{t('d. Translate subtitles and dub video', 'd. 翻译字幕与视频配音')}</h3>
+        {!project.sourceSubtitles && <>
         <p>{t('Check the sentence breaks before translating. The translation uses the language, style and glossary in Subtitle settings.', '先检查分句，再按字幕设置中的语言、风格和术语表翻译。')}</p>
         <div className="vl-row"><Button disabled={!project.transcript || busy || working || !bound || !editable} onClick={() => void perform(async () => {
           const id = project.id; const value = await command<VideoLingoProject>('project.split-nlp', { projectId: id });
@@ -469,6 +493,7 @@ export function Workspace({ locale, connected = true }: { locale: string; connec
         {project.nlp?.error && <SubtitleIssue message={project.nlp.error} t={t} />}
         {project.nlp?.state === 'completed' && <textarea aria-label={t('Subtitle sentences', '字幕分句结果')} readOnly value={project.nlp.text || ''} rows={6} />}
         {project.nlp?.textTruncated && <p>{t('This is a bounded preview; processing still uses the complete sentence file.', '此处为有限预览，处理仍使用完整分句文件。')}</p>}
+        </>}
       </section>
       <TranslationPanel key={`translation-${project.id}`} project={project} locale={locale} disabled={working || busy || !bound || !editable}
         cancel={() => perform(() => task('cancel'))}

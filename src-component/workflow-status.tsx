@@ -10,7 +10,7 @@ export function SubtitleIssue({ message, t }: { message: string; t: ReturnType<t
   if (!model) return <p className="vl-error" role="alert">{subtitleIssue(message, t)}</p>;
   return <div className="vl-error" role="alert">
     <p>{model.slotId === 'annotate'
-      ? t('Your transcript is saved. Choose a language analysis model, then resume.', '转写已保存。选择可用的语言分析模型后，按原设置继续。')
+      ? t('Your transcript is saved. For local analysis, enable a model for the source language in Nimi Home → AI Capabilities → Language analysis. Then resume, or import a timed source SRT instead.', '转写已保存。使用本机自动分句时，请在 Nimi Home 的「AI 能力 → 语言分析」中启用与原文语种匹配的模型，再继续处理。也可以导入已有的原文 SRT。')
       : t('Choose a model for this step, then resume.', '选择这一步所需的模型后再继续。')}</p>
     {React.createElement('nimi-model-pill', { 'slot-id': model.slotId })}
   </div>;
@@ -38,7 +38,7 @@ export function WorkflowStatus({ workflowId, locale, read, control, onRunning, a
   const states: Record<string, string> = { ready: t('Ready', '待开始'), running: t('Running', '进行中'), paused: t('Paused', '已暂停'), canceled: t('Stopped', '已停止'),
     interrupted: t('Interrupted; resume explicitly', '已中断，请明确恢复'), completed: t('Completed', '完成'), 'completed-with-errors': t('Needs attention', '需要处理错误') };
   const order = flow?.purpose === 'dubbing' ? ['separate', 'dub'] : [
-    ...(item?.vocalEnhancement ? ['separate'] : []), 'transcribe', 'nlp', 'translate', ...(item?.burnSubtitles && !audioOnly ? ['subtitle-video'] : [])];
+    ...(item?.sourceSubtitleId ? [] : [...(item?.vocalEnhancement ? ['separate'] : []), 'transcribe', 'nlp']), 'translate', ...(item?.burnSubtitles && !audioOnly ? ['subtitle-video'] : [])];
   const finished = flow?.state === 'completed', current = Math.max(0, order.indexOf(item?.step || 'transcribe'));
   const act = (action: 'resume' | 'pause' | 'stop') => { setBusy(true); setError(''); void control(workflowId, action).then(setFlow).catch(error => setError(errorText(error))).finally(() => setBusy(false)); };
   return <section className="vl-section"><h3>{flow?.purpose === 'dubbing' ? t('Dubbing progress', '配音进度') : t('Subtitle progress', '字幕进度')}</h3>

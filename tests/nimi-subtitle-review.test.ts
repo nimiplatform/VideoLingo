@@ -2,7 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { Projects } from '../src-electron/projects.ts';
-import { formatSrt, parseSrt, subtitleIssues, subtitleOutputs, subtitleKey, type SubtitleContent } from '../src-electron/subtitles.ts';
+import { formatSrt, parseSrt, sourceSubtitleCues, subtitleIssues, subtitleOutputs, subtitleKey, type SubtitleContent } from '../src-electron/subtitles.ts';
 import type { VideoLingoProject } from '../src-electron/project-types.ts';
 
 const id = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
@@ -37,6 +37,55 @@ function setup(input = content) {
   } as never, aiConfig: { get: async () => { aiCalls++; throw new Error('No AI in proofreading'); } } as never, ai: {} as never }, process.cwd());
   return { projects, records, assets, original, aiCalls: () => aiCalls, failWrites: () => { failWrite = true; } };
 }
+
+test('source SRT checks every cue, rejects overlap, invalid text and overflow, and preserves exact gaps', () => {
+  const wrapped = display.replace('First line.', '<i>First</i>\nline.');
+  assert.deepEqual(sourceSubtitleCues(wrapped, 2300), parseSrt(display));
+  assert.throws(() => sourceSubtitleCues(display, 2200), /#2/);
+  assert.throws(() => sourceSubtitleCues(display.replace('01,200', '00,990'), 2400), /#2/);
+  assert.throws(() => sourceSubtitleCues(display.replace('First line.', '<b>♪</b>'), 2400), /#1/);
+  assert.throws(() => sourceSubtitleCues(display.replace('00,100', '01,000'), 2400), /#1/);
+  assert.throws(() => sourceSubtitleCues(display, 0), /duration/);
+});
+
+test('importing and detaching source cues never invents an NLP result or replaces the original transcript', async () => {
+  const f = setup();
+  const project = f.records.get(id)!;
+  delete project.translation; delete project.subtitleVideo; delete project.dubbing;
+  project.workflowId = other;
+  const original = structuredClone(project);
+  await assert.rejects(f.projects.setSourceSubtitles(id, 'other media', display), /media changed/);
+  await assert.rejects(f.projects.setSourceSubtitles(id, 'original', 'malformed'), /SRT/);
+  assert.deepEqual(f.records.get(id), original);
+  const saved = await f.projects.setSourceSubtitles(id, 'original', display);
+  assert.equal(saved.sourceSubtitles?.cueCount, 2);
+  assert.equal(saved.workflowId, undefined);
+  assert.equal(saved.nlp, undefined);
+  assert.equal(saved.transcript, original.transcript);
+  assert.deepEqual(saved.chunks, original.chunks);
+  const key = saved.sourceSubtitles!.id;
+  assert.equal(Buffer.from(f.assets.get(`projects/${id}/source-subtitles/${key}.srt`)!).toString(), display);
+  await assert.rejects(f.projects.splitNlp(id), /Remove the source SRT/);
+  await assert.rejects(f.projects.start(id, 'en'), /Remove the source SRT/);
+  await assert.rejects(f.projects.setSourceSubtitles(id, 'original', null, other), /subtitles changed/);
+  assert.equal(f.records.get(id)?.sourceSubtitles?.id, key);
+  const detached = await f.projects.setSourceSubtitles(id, 'original', null, key);
+  assert.equal(detached.sourceSubtitles, undefined);
+  assert.deepEqual(detached.outputPaths, original.outputPaths);
+  assert.equal(f.aiCalls(), 0);
+});
+
+test('source SRT cannot displace translated work, a queued project, or a retained speech job', async () => {
+  const f = setup();
+  await assert.rejects(f.projects.setSourceSubtitles(id, 'original', display), /new project/);
+  f.projects.claim([id], other);
+  await assert.rejects(f.projects.setSourceSubtitles(id, 'original', display), /Pause the batch/);
+  f.projects.release(other);
+  f.records.get(id)!.runtimeJobId = 'pending';
+  await assert.rejects(f.projects.setSourceSubtitles(id, 'original', display), /current task/);
+  assert.equal(f.records.get(id)?.translation?.key, 'original');
+  assert.equal(f.aiCalls(), 0);
+});
 
 test('SRT validation identifies exact bad cues without adjusting their endpoints', () => {
   assert.deepEqual(parseSrt(display.replaceAll('\n\n', '\n\n\n')), parseSrt(display));

@@ -120,6 +120,11 @@ def main():
     with contextlib.redirect_stdout(sys.stderr):
         if request["operation"] == "prepare":
             result = prepare(request, workspace)
+        elif request["operation"] == "media-duration":
+            from core.media_preview import probe
+            source = Path(request["source"]).resolve(strict=True)
+            source.relative_to(workspace)
+            result = {"durationMs": round(float(probe(source)["format"]["duration"]) * 1000)}
         elif request["operation"] == "consume":
             result = consume(request, workspace)
         elif request["operation"] == "assemble-separation":

@@ -81,6 +81,15 @@ def get_words(cues):
     return words
 
 
+def save_cue_lines(cues):
+    """Authored cues already have sentence boundaries for translation."""
+    os.makedirs(os.path.dirname(_3_1_SPLIT_BY_NLP), exist_ok=True)
+    sentences = "\n".join(text for _, _, text in cues)
+    for path in (_3_1_SPLIT_BY_NLP, _3_2_SPLIT_BY_MEANING):
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(sentences)
+
+
 def import_subtitles():
     """Write the results of the recognition and of the sentence splitting from the subtitles of the user."""
     subtitle_file = find_subtitle_file()
@@ -98,10 +107,6 @@ def import_subtitles():
         from core._2_asr import prepare_audio
         prepare_audio(media_file, media_type, load_key("demucs"))
 
-    os.makedirs(os.path.dirname(_2_CLEANED_CHUNKS), exist_ok=True)
-    sentences = "\n".join(text for _, _, text in cues)
-    for path in (_3_1_SPLIT_BY_NLP, _3_2_SPLIT_BY_MEANING):
-        with open(path, "w", encoding="utf-8") as f:
-            f.write(sentences)
+    save_cue_lines(cues)
     pd.DataFrame(get_words(cues)).to_excel(_2_CLEANED_CHUNKS, index=False)
     rprint(f"[green]📄 {len(cues)} subtitles of `{subtitle_file}` are used instead of the recognition.[/green]")

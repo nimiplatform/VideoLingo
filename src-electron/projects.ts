@@ -13,7 +13,7 @@ import { runMediaWorker } from './media-worker.js';
 import { ModelOperations } from './model-operations.js';
 import { extractNimiErrorFields } from '@nimiplatform/sdk/types';
 import { isMissingJob, retainedJob } from './job-recovery.js';
-import { currentSubtitleRevision, subtitleFiles, subtitleKey, subtitleIssues, subtitleOutputs, SUBTITLE_FILES, SUBTITLE_LIMIT, type SubtitleReview, type SubtitleSaveInput } from './subtitles.js';
+import { currentSubtitleRevision, formatSrt, sourceSubtitleCues, subtitleFiles, subtitleKey, subtitleIssues, subtitleOutputs, SUBTITLE_FILES, SUBTITLE_LIMIT, type SubtitleReview, type SubtitleSaveInput } from './subtitles.js';
 import { modelSetupMessage, projectModels } from './ai-slots.js';
 import { businessSettings, DEFAULT_BUSINESS_SETTINGS, LEGACY_DEFAULT_BUSINESS_SETTINGS, pythonBusinessSettings, translationSettings, validateBusinessSettings, validSourceLanguage, type BusinessSettings } from './business-settings.js';
 
@@ -30,6 +30,21 @@ const TRANSLATION_FILES: Record<string, readonly string[]> = {
   timestamps: ['output/src.srt', 'output/trans.srt', 'output/src_trans.srt', 'output/trans_src.srt', 'output/audio/src_subs_for_audio.srt', 'output/audio/trans_subs_for_audio.srt'],
 };
 const TRANSLATION_MODEL_STEPS = ['split_by_meaning', 'summary', 'translate_faithfulness', 'translate_expressiveness', 'sub_trim', 'align_subs'];
+
+function sourceSubtitlePath(id: string, inputId: string) {
+  return `projects/${id}/source-subtitles/${projectId(inputId)}.srt`;
+}
+
+function mediaState(project: VideoLingoProject) {
+  if (project.transcript) return 'transcribed';
+  if (project.wordCount === 0) return 'no-speech';
+  return project.source ? 'ready' : 'empty';
+}
+
+function projectDurationMs(project: VideoLingoProject) {
+  return project.sourceSubtitles?.durationMs ?? Math.round(Math.max(project.mediaPreview?.sourceDurationSeconds || 0,
+    ...project.chunks.map(chunk => chunk.offsetSeconds + chunk.durationSeconds)) * 1000);
+}
 
 function missing(error: unknown): boolean {
   const value = error as { reasonCode?: string; code?: string };
@@ -279,7 +294,7 @@ export class Projects {
       project.state = 'ready'; project.chunks = []; project.currentChunk = 0; project.outputPaths = [];
       delete project.runId; delete project.runtimeJobId; delete project.error; delete project.transcript; delete project.wordCount; delete project.detectedLanguage; delete project.sourceLanguage; delete project.reportedLanguages; delete project.unreportedLanguageChunks;
       delete project.separation;
-      delete project.nlp; delete project.preview; delete project.translation;
+      delete project.sourceSubtitles; delete project.nlp; delete project.preview; delete project.translation;
       delete project.dubbing; delete project.subtitleVideo;
       delete project.mediaPreview;
       delete project.downloadInput;
@@ -346,7 +361,7 @@ export class Projects {
           delete project.source; delete project.mediaPreview; delete project.downloadInput; delete project.transcriptionSource;
           delete project.runtimeJobId; delete project.selectionKey; delete project.transcript; delete project.wordCount;
           delete project.sourceLanguage; delete project.detectedLanguage; delete project.reportedLanguages; delete project.unreportedLanguageChunks;
-          delete project.separation; delete project.nlp; delete project.translation; delete project.subtitleRevision; delete project.subtitleVideo; delete project.preview;
+          delete project.separation; delete project.sourceSubtitles; delete project.nlp; delete project.translation; delete project.subtitleRevision; delete project.subtitleVideo; delete project.preview;
           if (project.settings) delete project.settings.customTermsAssetPath;
           if (project.dubbingSettings) { delete project.dubbingSettings.referenceAssetPath; delete project.dubbingSettings.referenceText; }
         }
@@ -522,7 +537,7 @@ export class Projects {
           const assetPath = `projects/${id}/subtitle-video/${key}/output_sub.mp4`;
           await this.importFile(workspace, result.file, assetPath, 'video/mp4', task.epoch);
           project.subtitleVideo = { translationKey: key, assetPath };
-          project.state = 'transcribed'; await this.checkpoint(project, task);
+          project.state = mediaState(project); await this.checkpoint(project, task);
         } catch (error) {
           if (task.epoch === this.epoch) { project.state = task.abort.signal.aborted ? 'canceled' : 'failed'; project.error = errorText(error); await this.serial(() => this.save(project, task.epoch)); }
         } finally { if (workspace) await rm(workspace, { recursive: true, force: true }); }
@@ -541,6 +556,7 @@ export class Projects {
       if (this.activities.has(id)) return this.get(id);
       const project = await this.get(id); this.assertEditable(project);
       if (!project.source) throw new Error('Import media first');
+      if (project.sourceSubtitles) throw new Error('Remove the source SRT to transcribe the media');
       if (project.separation?.state === 'interrupted') throw new Error('Resume the interrupted separation task first');
       const settings = validateBusinessSettings(runSettings || businessSettings(project));
       if (settings.vocalEnhancement && (project.separation?.state !== 'completed' || !project.separation.vocalsPath)) throw new Error('Complete vocal enhancement before transcription');
@@ -640,17 +656,17 @@ export class Projects {
         }
         if (action === 'cancel' && project.dubbing?.runtimeJobId) {
           try { await this.services.ai.scenarioJobs.cancel(project.dubbing.runtimeJobId, 'videolingo-user-canceled'); } catch (error) { if (!missing(error)) throw error; }
-          project.dubbing.state = 'canceled'; project.state = 'transcribed';
+          project.dubbing.state = 'canceled'; project.state = mediaState(project);
           return this.save(project, this.epoch);
         }
         if (action === 'cancel' && project.translation?.runtimeJobId) {
           await this.services.ai.scenarioJobs.cancel(project.translation.runtimeJobId, 'videolingo-user-canceled');
-          project.translation.state = 'canceled'; project.state = 'transcribed';
+          project.translation.state = 'canceled'; project.state = mediaState(project);
           return this.save(project, this.epoch);
         }
         if (action === 'cancel' && project.nlp?.runtimeJobId) {
           await this.services.ai.scenarioJobs.cancel(project.nlp.runtimeJobId, 'videolingo-user-canceled');
-          project.nlp.state = 'canceled'; project.state = 'transcribed';
+          project.nlp.state = 'canceled'; project.state = mediaState(project);
           return this.save(project, this.epoch);
         }
         if (action === 'cancel' && project.preview?.runtimeJobId) {
@@ -753,8 +769,7 @@ export class Projects {
     const [source, translation, audioSource, audioTranslation] = await Promise.all([
       read('output/src.srt'), read('output/trans.srt'), read('output/audio/src_subs_for_audio.srt'), read('output/audio/trans_subs_for_audio.srt')]);
     const content = { display: { source, translation }, dubbing: { source: audioSource, translation: audioTranslation } };
-    const durationMs = Math.round(Math.max(project.mediaPreview?.sourceDurationSeconds || 0,
-      ...project.chunks.map(chunk => chunk.offsetSeconds + chunk.durationSeconds)) * 1000);
+    const durationMs = projectDurationMs(project);
     let issues: string[];
     try { issues = subtitleIssues(content, durationMs); } catch (error) { issues = [errorText(error)]; }
     return { ...content, translationKey: project.translation.key, revision: revision?.revision || '', origin: revision ? 'user' : 'model',
@@ -852,6 +867,59 @@ export class Projects {
     return JSON.stringify({ intent: snapshot.config?.capabilities.find(item => item.capabilityContract === capability), resource: selection.resource });
   }
 
+  private async measureDuration(project: VideoLingoProject): Promise<number> {
+    const known = projectDurationMs(project);
+    if (known > 0) return known;
+    const controller = new AbortController();
+    const workspace = await mkdtemp(path.join(tmpdir(), 'videolingo-duration-'));
+    this.exports.add(controller);
+    try {
+      const source = path.join(workspace, 'source' + path.extname(project.source!.assetPath));
+      await this.readAssetToFile(project.source!.assetPath, source, controller.signal);
+      const result = await runMediaWorker<{ durationMs: number }>(this.appRoot,
+        { operation: 'media-duration', workspace, source }, controller.signal, this.packaged);
+      return result.durationMs;
+    } finally { this.exports.delete(controller); await rm(workspace, { recursive: true, force: true }); }
+  }
+
+  async setSourceSubtitles(id: string, sourceHash: unknown, srt: unknown, expectedId?: unknown): Promise<VideoLingoProject> {
+    projectId(id); this.assertOwner(id);
+    const epoch = this.epoch;
+    if (srt !== null && (typeof srt !== 'string' || !srt.trim() || srt.length > SUBTITLE_LIMIT)) {
+      throw new Error('Choose a non-empty source SRT up to 256 KiB');
+    }
+    return this.serial(async () => {
+      this.guard(epoch); this.assertOwner(id);
+      const project = await this.get(id); this.assertEditable(project);
+      if (!project.source || project.source.sha256 !== sourceHash) throw new Error('The media changed. Reopen this project.');
+      if (this.activities.has(id) || project.runtimeJobId || project.nlp?.runtimeJobId || project.translation?.runtimeJobId || project.dubbing?.runtimeJobId) {
+        throw new Error('Finish or stop the current task before changing source subtitles');
+      }
+      if (project.translation?.state === 'completed' || project.subtitleRevision) {
+        throw new Error('Use a new project to keep the translated subtitles and edits in this project');
+      }
+      if (project.sourceSubtitles?.id !== expectedId) throw new Error('Source subtitles changed. Refresh the project first.');
+      if (srt === null) {
+        if (!project.sourceSubtitles) return project;
+        delete project.sourceSubtitles;
+      } else {
+        if (!businessSettings(project).sourceLanguage) throw new Error('Choose the source language before importing subtitles');
+        const durationMs = await this.measureDuration(project);
+        const cues = sourceSubtitleCues(srt, durationMs);
+        const subtitleId = randomUUID();
+        this.guard(epoch); this.assertOwner(id);
+        await this.services.storage.assets.write({ relativePath: sourceSubtitlePath(id, subtitleId),
+          body: new TextEncoder().encode(formatSrt(cues)), mediaType: 'application/x-subrip', overwrite: false });
+        project.sourceSubtitles = { id: subtitleId, durationMs, cueCount: cues.length };
+      }
+      // Leave the original transcript, word timings and automatic split intact.
+      delete project.workflowId; delete project.translation;
+      project.state = mediaState(project);
+      this.assertOwner(id);
+      return this.save(project, epoch);
+    });
+  }
+
   async splitNlp(id: string, owner?: string): Promise<VideoLingoProject> {
     this.assertOwner(id, owner);
     projectId(id);
@@ -859,6 +927,7 @@ export class Projects {
       this.assertOwner(id, owner);
       if (this.activities.has(id)) throw new Error('Wait for the current project task');
       const project = await this.get(id); this.assertEditable(project);
+      if (project.sourceSubtitles) throw new Error('Remove the source SRT to use automatic splitting');
       const inputPath = project.outputPaths.find(value => value.endsWith('/cleaned_chunks.xlsx'));
       if (!inputPath || !project.transcript || !sourceLanguageFor(project)) throw new Error('Complete speech transcription first');
       if (inputPath !== `projects/${id}/results/cleaned_chunks.xlsx`) throw new Error('The transcript word table belongs to another project');
@@ -900,13 +969,13 @@ export class Projects {
       stage.outputPath = `projects/${project.id}/nlp/${task.runId}/split_by_nlp.txt`;
       await this.importFile(workspace, result.file, stage.outputPath, 'text/plain', task.epoch);
       stage.text = result.text.slice(0, 4000); stage.textTruncated = result.text.length > 4000; stage.state = 'completed'; delete stage.runtimeJobId;
-      project.state = 'transcribed';
+      project.state = mediaState(project);
       await this.checkpoint(project, task);
     } catch (error) {
       if (task.epoch === this.epoch) {
         stage.state = task.abort.signal.aborted ? 'canceled' : 'failed';
         if (!task.abort.signal.aborted) { stage.error = errorText(error); stage.failure = extractNimiErrorFields(error); }
-        project.state = 'transcribed';
+        project.state = mediaState(project);
         await this.serial(() => this.save(project, task.epoch));
       }
     } finally { if (workspace) await rm(workspace, { recursive: true, force: true }); }
@@ -921,13 +990,23 @@ export class Projects {
       this.assertOwner(id, owner);
       if (this.activities.has(id)) throw new Error('Wait for the current project task');
       const project = await this.get(id); this.assertEditable(project);
-      if (project.nlp?.state !== 'completed' || !project.nlp.outputPath) throw new Error('Complete subtitle sentence splitting first');
-      if (project.nlp.inputPath !== `projects/${id}/results/cleaned_chunks.xlsx` || !project.nlp.outputPath.startsWith(`projects/${id}/nlp/`)) throw new Error('The sentence inputs belong to another project');
-      const textSelection = await this.selectionKey('text.generate');
-      const annotationSelection = await this.selectionKey('text.annotate');
       const settings = validateBusinessSettings(runSettings || businessSettings(project));
+      const supplied = project.sourceSubtitles;
+      let source: string;
+      let annotationSelection: string | undefined;
+      if (supplied) {
+        if (!settings.sourceLanguage) throw new Error('Choose the source language for the imported subtitles');
+        source = sourceSubtitlePath(id, supplied.id);
+      } else {
+        if (project.nlp?.state !== 'completed' || !project.nlp.outputPath) throw new Error('Complete subtitle sentence splitting first');
+        if (project.nlp.inputPath !== `projects/${id}/results/cleaned_chunks.xlsx` || !project.nlp.outputPath.startsWith(`projects/${id}/nlp/`)) throw new Error('The sentence inputs belong to another project');
+        source = project.nlp.outputPath;
+        annotationSelection = await this.selectionKey('text.annotate');
+      }
+      const textSelection = await this.selectionKey('text.generate');
       const parameters = translationSettings(settings);
-      const key = createHash('sha256').update(JSON.stringify({ input, textSelection, annotationSelection, source: project.nlp.outputPath,
+      const key = createHash('sha256').update(JSON.stringify({ input, textSelection, annotationSelection, source,
+        ...(supplied ? { sourceLanguage: settings.sourceLanguage } : {}),
         ...(JSON.stringify(parameters) === JSON.stringify(translationSettings(LEGACY_DEFAULT_BUSINESS_SETTINGS)) ? {} : { parameters }) })).digest('hex');
       if (project.translation?.runtimeJobId && project.translation.key !== key) {
         const previous = (await this.services.ai.scenarioJobs.get(project.translation.runtimeJobId)).job;
@@ -938,7 +1017,7 @@ export class Projects {
         // Reuse exact successful prompts when only downstream business controls change.
         const files = Object.fromEntries(Object.entries(previous?.files || {}).filter(([name]) => TRANSLATION_MODEL_STEPS.some(step => name === `output/gpt_log/${step}.json`)));
         project.translation = { state: 'running', key, input, files, completedSteps: [], settings,
-          jobs: annotationSelection === project.nlp.selectionKey ? { ...project.nlp.jobs, ...previous?.jobs } : {} };
+          jobs: !supplied && project.nlp && annotationSelection === project.nlp.selectionKey ? { ...project.nlp.jobs, ...previous?.jobs } : {} };
       }
       project.translation!.settings = settings;
       project.translation!.state = 'running'; delete project.translation!.error; delete project.translation!.failure;
@@ -969,8 +1048,12 @@ export class Projects {
       workspace = await mkdtemp(path.join(tmpdir(), 'videolingo-translation-'));
       await mkdir(path.join(workspace, 'output/log'), { recursive: true });
       await mkdir(path.join(workspace, 'output/audio'), { recursive: true });
-      await this.readAssetToFile(project.nlp!.inputPath, path.join(workspace, 'output/log/cleaned_chunks.xlsx'), task.abort.signal);
-      await this.readAssetToFile(project.nlp!.outputPath!, path.join(workspace, 'output/log/split_by_nlp.txt'), task.abort.signal);
+      if (project.sourceSubtitles) {
+        await this.readAssetToFile(sourceSubtitlePath(project.id, project.sourceSubtitles.id), path.join(workspace, 'source.srt'), task.abort.signal);
+      } else {
+        await this.readAssetToFile(project.nlp!.inputPath, path.join(workspace, 'output/log/cleaned_chunks.xlsx'), task.abort.signal);
+        await this.readAssetToFile(project.nlp!.outputPath!, path.join(workspace, 'output/log/split_by_nlp.txt'), task.abort.signal);
+      }
       if (stage.input.customTermsAssetPath) {
         const terms = await this.services.storage.assets.stat(stage.input.customTermsAssetPath);
         if (terms.sizeBytes <= 0 || terms.sizeBytes > 5 * 1024 ** 2) throw new Error('Terminology workbook must be at most 5 MiB');
@@ -1005,10 +1088,11 @@ export class Projects {
         onMissingJob: id => this.recordMissingJob(project, task, id),
         onJob: async id => { stage.runtimeJobId = id; task.runtimeJobId = id; await this.checkpoint(project, task); } });
       await runMediaWorker(this.appRoot, { operation: 'translate-subtitles', workspace, selectionKey,
-        sourceLanguage: sourceLanguageFor(project), detectedLanguage: project.detectedLanguage, targetLanguage: stage.input.targetLanguage, reflect: stage.input.reflect,
+        sourceSubtitleCount: project.sourceSubtitles?.cueCount,
+        sourceLanguage: project.sourceSubtitles ? stage.settings!.sourceLanguage : sourceLanguageFor(project), detectedLanguage: project.detectedLanguage, targetLanguage: stage.input.targetLanguage, reflect: stage.input.reflect,
         completedSteps: stage.completedSteps, businessSettings: pythonBusinessSettings(stage.settings || DEFAULT_BUSINESS_SETTINGS) },
       task.abort.signal, this.packaged, { ...model.handlers(TRANSLATION_MODEL_STEPS),
-        ...model.annotationHandler(stage.jobs, () => this.checkpoint(project, task)),
+        ...(project.sourceSubtitles ? {} : model.annotationHandler(stage.jobs, () => this.checkpoint(project, task))),
         checkpoint: async input => {
           if (input.stage === 'model-cache') {
             if (typeof input.step !== 'string' || ![...TRANSLATION_MODEL_STEPS, 'error'].includes(input.step)) throw new Error('Unknown translation cache checkpoint');
@@ -1032,13 +1116,13 @@ export class Projects {
           stage.step = input.stage; stage.completedSteps.push(input.stage);
           await this.checkpoint(project, task); return { saved: true };
         } });
-      stage.state = 'completed'; delete stage.runtimeJobId; project.state = 'transcribed';
+      stage.state = 'completed'; delete stage.runtimeJobId; project.state = mediaState(project);
       await this.checkpoint(project, task);
     } catch (error) {
       if (task.epoch === this.epoch) {
         stage.state = task.abort.signal.aborted ? 'canceled' : 'failed';
         if (!task.abort.signal.aborted) { stage.error = errorText(error); stage.failure = extractNimiErrorFields(error); }
-        project.state = 'transcribed'; await this.serial(() => this.save(project, task.epoch));
+        project.state = mediaState(project); await this.serial(() => this.save(project, task.epoch));
       }
     } finally { if (workspace) await rm(workspace, { recursive: true, force: true }); }
   }
@@ -1116,7 +1200,7 @@ export class Projects {
         speechCache: stage, saveSpeechCache: () => this.checkpoint(project, task) });
       const result = await runMediaWorker<{ files: string[]; durationSeconds: number }>(this.appRoot, {
         operation: 'dub-video', workspace, source, mediaKind: project.source!.mediaType.startsWith('audio/') ? 'audio' : 'video',
-        sourceLanguage: sourceLanguageFor(project), detectedLanguage: project.detectedLanguage, targetLanguage: project.translation!.input.targetLanguage, burnSubtitles: stage.input.burnSubtitles,
+        sourceLanguage: project.sourceSubtitles ? project.translation!.settings!.sourceLanguage : sourceLanguageFor(project), detectedLanguage: project.detectedLanguage, targetLanguage: project.translation!.input.targetLanguage, burnSubtitles: stage.input.burnSubtitles,
         businessSettings: pythonBusinessSettings(stage.settings || DEFAULT_BUSINESS_SETTINGS),
         voice: { language: stage.input.language || '', voice_kind: stage.input.voiceKind, voice_id: stage.input.voiceId || '',
           ...(stage.input.voiceKind === 'reference' ? { reference_mode: stage.input.referenceMode, reference_path: referencePath, reference_text: stage.input.referenceText || '' } : {}) },
@@ -1131,13 +1215,13 @@ export class Projects {
         await this.importFile(workspace, path.join(workspace, relative), destination, mediaType, task.epoch);
         stage.files[relative] = destination;
       }
-      stage.durationSeconds = result.durationSeconds; stage.state = 'completed'; delete stage.runtimeJobId; project.state = 'transcribed';
+      stage.durationSeconds = result.durationSeconds; stage.state = 'completed'; delete stage.runtimeJobId; project.state = mediaState(project);
       await this.checkpoint(project, task);
     } catch (error) {
       if (task.epoch === this.epoch) {
         stage.state = task.abort.signal.aborted ? 'canceled' : 'failed';
         if (!task.abort.signal.aborted) { stage.error = errorText(error); stage.failure = extractNimiErrorFields(error); }
-        project.state = 'transcribed'; await this.serial(() => this.save(project, task.epoch));
+        project.state = mediaState(project); await this.serial(() => this.save(project, task.epoch));
       }
     } finally { if (workspace) await rm(workspace, { recursive: true, force: true }); }
   }
@@ -1177,7 +1261,7 @@ export class Projects {
   private async runPreview(project: VideoLingoProject, task: Activity, selectionKey: string): Promise<void> {
     const preview = project.preview!;
     const input = preview.input;
-    const restore = () => { project.state = project.transcript ? 'transcribed' : project.wordCount === 0 ? 'no-speech' : project.source ? 'ready' : 'empty'; };
+    const restore = () => { project.state = mediaState(project); };
     let workspace = '';
     try {
       workspace = await mkdtemp(path.join(tmpdir(), 'videolingo-preview-'));
@@ -1378,7 +1462,7 @@ export class Projects {
 
   private async runSeparation(project: VideoLingoProject, task: Activity, initialJob?: NimiLocalAppScenarioJob): Promise<void> {
     const stage = project.separation!;
-    const restoreState = () => { project.state = project.transcript ? 'transcribed' : project.wordCount === 0 ? 'no-speech' : 'ready'; };
+    const restoreState = () => { project.state = mediaState(project); };
     let workspace = '';
     const localPairs = new Map<number, { vocals: string; background: string }>();
     const pendingAssets: string[] = [];
