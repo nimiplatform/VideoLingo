@@ -171,7 +171,7 @@ export class ModelOperations {
 
   private async voice(referencePath: string, text: string, language: string): Promise<string> {
     const actual = await realpath(referencePath);
-    const relative = path.relative(this.context.workspace, actual);
+    const relative = path.relative(await realpath(this.context.workspace), actual);
     if (relative.startsWith('..') || path.isAbsolute(relative)) throw new Error('Voice reference escaped the project task directory');
     const bytes = await readFile(actual);
     if (!bytes.length || bytes.length > 20 * 1024 ** 2) throw new Error('Voice reference must be a non-empty audio file up to 20 MiB');

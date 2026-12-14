@@ -1,5 +1,5 @@
 import test from 'node:test';
-import { mkdtemp, writeFile, unlink, rmdir } from 'node:fs/promises';
+import { mkdir, mkdtemp, symlink, writeFile, unlink, rmdir } from 'node:fs/promises';
 import path from 'node:path';
 import { tmpdir } from 'node:os';
 import assert from 'node:assert/strict';
@@ -52,12 +52,24 @@ test('only new preset synthesis consults speech options before submitting a scop
 });
 
 test('a supplied reference addresses voice creation separately from speech', async t => {
-  const workspace = await mkdtemp(path.join(tmpdir(), 'videolingo-voice-'));
+  const root = await mkdtemp(path.join(tmpdir(), 'videolingo-voice-'));
+  const actual = path.join(root, 'workspace');
+  const workspace = path.join(root, 'alias');
+  await mkdir(actual);
+  await symlink(actual, workspace, 'junction');
   const referencePath = path.join(workspace, 'reference.wav');
+  const outside = path.join(root, 'outside.wav');
   await writeFile(referencePath, Buffer.from('RIFF'));
-  t.after(async () => { await unlink(referencePath); await rmdir(workspace); });
+  await writeFile(outside, Buffer.from('RIFF'));
+  t.after(async () => {
+    await unlink(referencePath);
+    await unlink(outside);
+    await unlink(workspace);
+    await rmdir(actual);
+    await rmdir(root);
+  });
   const calls: unknown[] = [];
-  const model = new ModelOperations({
+  const create = () => new ModelOperations({
     storage: {} as never, aiConfig: {} as never,
     ai: { artifacts: { uploadStream: async () => ({ artifactId: 'ref' }) } as never, text: {} as never, scenarioJobs: {
       submit: async (spec: { type: string }, options: unknown) => {
@@ -68,7 +80,11 @@ test('a supplied reference addresses voice creation separately from speech', asy
       get: async () => ({ job: { status: 'completed' }, asset: { status: 'active', voiceAssetId: 'asset' }, voiceReference: { voiceAssetId: 'asset' } }),
     } as never },
   }, { workspace, assetPrefix: '', signal: new AbortController().signal, guard: () => {}, onVoice: async () => {}, onJob: async () => {} });
-  await assert.rejects(model.handlers([], true).speech!({ text: 'Test', referencePath, outputPath: path.join(workspace, 'out.wav') }), /Reached speech/);
+  const synthesize = (referencePath: string) => create().handlers([], true).speech!({
+    text: 'Test', referencePath, outputPath: path.join(workspace, 'out.wav'),
+  });
+  await assert.rejects(synthesize(outside), /Voice reference escaped/);
+  await assert.rejects(synthesize(referencePath), /Reached speech/);
   assert.deepEqual(calls, [
     ['voice-create', { selection: { slotId: 'voice' } }],
     ['speech-synthesize', { selection: { slotId: 'speech' } }],

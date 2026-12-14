@@ -1321,7 +1321,7 @@ export class Projects {
 
   private async importFile(workspace: string, filename: string, relativePath: string, mediaType: string, epoch: number, signal?: AbortSignal): Promise<void> {
     const actual = await realpath(filename);
-    const relative = path.relative(workspace, actual);
+    const relative = path.relative(await realpath(workspace), actual);
     if (relative.startsWith('..') || path.isAbsolute(relative)) throw new Error('Media output escaped its task directory');
     this.guard(epoch);
     await this.services.storage.assets.write({ relativePath, body: createReadStream(actual, { signal }), mediaType, overwrite: true });

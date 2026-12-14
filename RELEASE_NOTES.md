@@ -1,4 +1,6 @@
-# VideoLingo 0.2.3 for Nimi
+# VideoLingo 0.2.4 for Nimi
+
+- Accept valid voice references and media files when the temporary folder uses a filesystem alias.
 
 - Create bilingual subtitles from a recording using word timestamps, sentence analysis, translation and video rendering.
 - Keep the source language for translation even when the recognizer cannot accept a language hint.
