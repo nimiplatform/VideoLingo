@@ -24,7 +24,6 @@ const resources = path.join(root, '.nimi/local/production-resources/videolingo')
 // This fixed build directory is inside the App; source/media storage is untouched.
 await rm(resources, { recursive: true, force: true });
 await mkdir(resources, { recursive: true });
-await cp(path.join(root, 'dist-python/videolingo-backend'), path.join(resources, 'backend'), { recursive: true });
 await cp(path.join(root, '.nimi/local/media-bin'), path.join(resources, 'media-bin'), { recursive: true });
 await cp(path.join(root, 'fonts/licenses'), path.join(resources, 'font-licenses'), { recursive: true });
 await cp(path.join(root, 'custom_terms.xlsx'), path.join(resources, 'custom_terms.xlsx'));

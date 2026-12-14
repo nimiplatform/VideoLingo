@@ -1,4 +1,4 @@
-# VideoLingo 0.2.6 for Nimi
+# VideoLingo 0.2.7 for Nimi
 
 - Check that the bundled media probe can run before processing recordings.
 

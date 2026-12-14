@@ -23,6 +23,12 @@ const MACOS_BUILD = process.platform === 'darwin' && process.arch === 'arm64';
 const NATIVE_PLATFORM = MACOS_BUILD ? 'darwin' : 'win32';
 const NATIVE_ARCH = MACOS_BUILD ? 'arm64' : 'x64';
 const NATIVE_BINDING_PACKAGE = MACOS_BUILD ? '@nimiplatform/kit-protected-local-darwin-arm64' : '@nimiplatform/kit-protected-local-win32-x64';
+function resourcesAt(packageRoot) {
+  return MACOS_BUILD
+    ? path.join(packageRoot, `${APP_EXECUTABLE_NAME}.app`, 'Contents', 'Resources')
+    : path.join(packageRoot, 'resources');
+}
+
 const appRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const outputRoot = path.join(appRoot, 'dist-electron-package');
 const requireFromApp = createRequire(path.join(appRoot, 'package.json'));
@@ -76,7 +82,7 @@ try {
   });
   await verifyNodeSyntax(mainBundlePath);
 
-  await realpath(path.join(appRoot, '.nimi/local/production-resources/videolingo/backend'));
+  const backend = await realpath(path.join(appRoot, 'dist-python/videolingo-backend'));
   await realpath(path.join(appRoot, 'dist-electron', 'preload.cjs'));
   const preloadCheck = await build({
     entryPoints: [path.join(appRoot, 'src-electron/preload.cts')],
@@ -138,6 +144,14 @@ try {
     // asar matches absolute paths with matchBase; a slash-free pattern matches file names,
     // because '**' does not cross the dot directories of this staging or the App's path.
     asar: { unpack: '*.{node,dylib,dll}' },
+    // Copy the PyInstaller tree once, before signing. Packager's default
+    // resource copy resolves relative library links against the build host.
+    afterCopyExtraResources: [async ({ buildPath }) => {
+      await cp(backend, path.join(resourcesAt(buildPath), 'videolingo', 'backend'), {
+        recursive: true,
+        verbatimSymlinks: true,
+      });
+    }],
     extraResource: [path.join(appRoot, '.nimi/local/production-resources/videolingo'), ...(MACOS_BUILD ? [path.join(stagingRoot, 'nimi-native')] : [])],
     prune: false,
     quiet: true,
@@ -171,9 +185,7 @@ try {
   await realpath(MACOS_BUILD
     ? path.join(expectedPackageRoot, `${APP_EXECUTABLE_NAME}.app`, 'Contents', 'MacOS', APP_EXECUTABLE_NAME)
     : path.join(expectedPackageRoot, `${APP_EXECUTABLE_NAME}.exe`));
-  const resourcesRoot = MACOS_BUILD
-    ? path.join(expectedPackageRoot, `${APP_EXECUTABLE_NAME}.app`, 'Contents', 'Resources')
-    : path.join(expectedPackageRoot, 'resources');
+  const resourcesRoot = resourcesAt(expectedPackageRoot);
   await assertCleanAppBundle(resourcesRoot);
   packageCompleted = true;
   process.stdout.write(`[nimi-app] Electron production package: ${expectedPackageRoot}\n`);
