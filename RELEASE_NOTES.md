@@ -1,4 +1,6 @@
-# VideoLingo 0.2.4 for Nimi
+# VideoLingo 0.2.5 for Nimi
+
+- Check that the bundled media probe can run before processing recordings.
 
 - Accept valid voice references and media files when the temporary folder uses a filesystem alias.
 

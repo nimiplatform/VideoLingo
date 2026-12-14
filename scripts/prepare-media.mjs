@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { copyFile, mkdir } from 'node:fs/promises';
+import { chmod, copyFile, mkdir } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 const root = process.cwd();
@@ -15,7 +15,11 @@ const deno = JSON.parse(execFileSync(python, ['-c', 'import json, deno; from imp
 if (deno.version !== '2.8.1') throw new Error('Install the pinned Deno 2.8.1 download runtime');
 const directory = path.join(root, '.nimi/local/media-bin');
 await mkdir(directory, { recursive: true });
-await copyFile(ffmpeg, path.join(directory, process.platform === 'win32' ? 'ffmpeg.exe' : 'ffmpeg'));
-await copyFile(ffprobe, path.join(directory, process.platform === 'win32' ? 'ffprobe.exe' : 'ffprobe'));
-await copyFile(deno.binary, path.join(directory, process.platform === 'win32' ? 'deno.exe' : 'deno'));
+for (const [name, source] of [['ffmpeg', ffmpeg], ['ffprobe', ffprobe], ['deno', deno.binary]]) {
+  const target = path.join(directory, process.platform === 'win32' ? name + '.exe' : name);
+  await copyFile(source, target);
+  // Registry archives can lose the executable bit. Only change the private copy.
+  if (process.platform !== 'win32') await chmod(target, 0o755);
+}
 await copyFile(deno.license, path.join(directory, 'deno-LICENSE'));
+execFileSync(path.join(directory, process.platform === 'win32' ? 'ffprobe.exe' : 'ffprobe'), ['-version'], { windowsHide: true, env });
