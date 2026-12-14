@@ -1,6 +1,6 @@
 {
   "name": "videolingo-nimi",
-  "version": "0.2.0",
+  "version": "0.2.3",
   "private": true,
   "description": "VideoLingo video translation and dubbing for Nimi",
   "type": "module",
@@ -46,9 +46,9 @@
     "@capacitor/core": "8.6.0",
     "@capacitor/app": "8.1.2",
     "@capacitor/browser": "8.0.5",
-    "@nimiplatform/sdk": "^0.25.0-rc.1",
-    "@nimiplatform/app-shell": "^0.25.0-rc.1",
-    "@nimiplatform/kit": "^0.25.0-rc.2"
+    "@nimiplatform/sdk": "^0.26.0",
+    "@nimiplatform/app-shell": "^0.26.0",
+    "@nimiplatform/kit": "^0.26.0"
   },
   "devDependencies": {
     "@electron/packager": "^20.3.0",
@@ -65,7 +65,7 @@
     "vite": "^8.3.8",
     "yaml": "^2.9.0",
     "@capacitor/cli": "8.6.0",
-    "@nimiplatform/app-tools": "^0.16.0-rc.43",
+    "@nimiplatform/app-tools": "^0.17.0",
     "@nimiplatform/nimi-coding": "0.7.1"
   }
 }

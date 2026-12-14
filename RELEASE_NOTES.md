@@ -1,3 +1,9 @@
+# VideoLingo 0.2.3 for Nimi
+
+- Create bilingual subtitles from a recording using word timestamps, sentence analysis, translation and video rendering.
+- Keep the source language for translation even when the recognizer cannot accept a language hint.
+- Translate timed SRT cues alongside a recording without repeating speech recognition.
+
 # VideoLingo 0.2.0 — Upstream v3.2.0 subtitle typesetting, PC workspace integration, and hosted Web candidate
 
 Syncs upstream `Huanshere/VideoLingo` `main` (`d2d5a046d97526ae4950294cc5663ad520b22f52`, v3.2.0 series) while preserving Nimi-mediated AI routing, Host-owned project/batch persistence, subtitle proofreading, stage recovery and bounded media processing:
