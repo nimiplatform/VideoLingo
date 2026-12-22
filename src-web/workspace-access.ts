@@ -1,22 +1,14 @@
 import type { NimiAppScope, NimiAppSessionSnapshot } from '@nimiplatform/app-shell';
 
-const REVOCATION_REASON_CODES = new Set([
-  'RUNTIME_CLIENT_SOURCE_PAUSED',
-  'RUNTIME_CLIENT_NOT_ADMITTED',
-  'SOURCE_NOT_ALLOWED',
-]);
-
 export function isRevocationSnapshot(snapshot: NimiAppSessionSnapshot | null | undefined): boolean {
-  if (!snapshot) return false;
-  return Boolean(snapshot.pendingRevocation) || REVOCATION_REASON_CODES.has(snapshot.issue?.reasonCode ?? '');
+  return snapshot?.revoked === true;
 }
 
 export function isExplicitSignedOutSnapshot(snapshot: NimiAppSessionSnapshot | null | undefined): boolean {
   if (!snapshot) return false;
   return (
     snapshot.identity.status === 'signed-out'
-    && !snapshot.pendingRevocation
-    && !REVOCATION_REASON_CODES.has(snapshot.issue?.reasonCode ?? '')
+    && !snapshot.revoked
     && snapshot.runtime.status === 'disconnected'
     && snapshot.runtime.reason === 'signed-out'
   );
@@ -26,9 +18,9 @@ export function workspaceAccess(snapshot: NimiAppSessionSnapshot | null, kind: '
   if (!snapshot || isRevocationSnapshot(snapshot) || snapshot.identity.status !== 'signed-in' || snapshot.identity.signal.aborted) {
     return null;
   }
-  const { identity, webView, runtime, issue } = snapshot;
+  const { identity, view, runtime, issue } = snapshot;
   if (kind === 'web') {
-    if (!webView || runtime.status === 'unavailable' || (runtime.status === 'disconnected' && Boolean(runtime.reason))) {
+    if (!view || runtime.status === 'unavailable' || (runtime.status === 'disconnected' && Boolean(runtime.reason))) {
       return null;
     }
   } else {
@@ -40,9 +32,9 @@ export function workspaceAccess(snapshot: NimiAppSessionSnapshot | null, kind: '
       return null;
     }
   }
-  const scope = runtime.status === 'connected' ? runtime.scope : webView?.scope ?? null;
+  const scope = view?.scope && !view.scope.signal.aborted ? view.scope : null;
   return {
-    key: kind === 'web' ? JSON.stringify([identity.user?.accountId, webView!.viewKey]) : identity.viewKey,
+    key: kind === 'web' ? JSON.stringify([identity.user?.accountId, view!.viewKey]) : identity.viewKey,
     signal: identity.signal,
     scope,
   };
@@ -62,7 +54,7 @@ export function subscribeRemoteShellSession(
   let revoked = false;
   const activeScopeFor = (snapshot: NimiAppSessionSnapshot | null): NimiAppScope | null => {
     if (!snapshot || snapshot.identity.status !== 'signed-in' || snapshot.identity.signal.aborted) return null;
-    const scope = snapshot.runtime.status === 'connected' ? snapshot.runtime.scope : snapshot.webView?.scope ?? null;
+    const scope = snapshot.view?.scope;
     return scope && !scope.signal?.aborted ? scope : null;
   };
   const sync = (nextSnapshot: NimiAppSessionSnapshot | null = shell.snapshot) => {
@@ -76,7 +68,7 @@ export function subscribeRemoteShellSession(
       onSnapshot(nextSnapshot);
       return;
     }
-    if (activeScopeFor(nextSnapshot) || (!nextSnapshot && shell.scope && !shell.scope.signal?.aborted)) {
+    if (activeScopeFor(nextSnapshot)) {
       revoked = false;
     }
     onSnapshot(revoked ? null : nextSnapshot);
