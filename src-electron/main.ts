@@ -39,6 +39,7 @@ const sourceRoot = path.resolve(currentDir, '..');
 const nativeAppIconPath = path.join(sourceRoot, 'assets', 'native', process.platform === 'win32' ? 'windows.ico' : process.platform === 'darwin' ? 'macos.png' : 'app.png');
 const appRoot = __NIMI_ELECTRON_PRODUCTION__ ? path.join(process.resourcesPath, 'videolingo') : sourceRoot;
 let backend: ChildProcess | undefined;
+let boundServices: NimiElectronAppBusinessServices | undefined;
 let projects: Projects | undefined;
 let batches: Batches | undefined;
 let tunnelServer: VideoLingoTunnelServer | undefined;
@@ -123,7 +124,19 @@ void app.whenReady().then(async () => {
       'videolingo.project.cancel': ({ payload }) => projects!.control(text(payload.projectId), 'cancel'),
     },
     onSessionReady: (services) => {
+      if (services === boundServices && projects && batches) {
+        const generation = sessionGeneration;
+        void startTunnelForActiveSession(generation, services, projects, batches).catch((error: unknown) => {
+          if (isShuttingDown() || generation !== sessionGeneration) return;
+          process.stderr.write(`[videolingo-tunnel] ${error instanceof Error ? error.message : String(error)}\n`);
+        });
+        return;
+      }
+      sessionGeneration += 1;
       const generation = sessionGeneration;
+      batches?.invalidate();
+      projects?.invalidate();
+      boundServices = services;
       const nextProjects = new Projects(services, appRoot, __NIMI_ELECTRON_PRODUCTION__);
       const nextBatches = new Batches(services.storage, nextProjects);
       projects = nextProjects;
@@ -136,6 +149,7 @@ void app.whenReady().then(async () => {
     onSessionInvalidated: () => {
       console.warn('VideoLingo protected session invalidated', new Date().toISOString());
       sessionGeneration += 1;
+      boundServices = undefined;
       void stopTunnel();
       batches?.invalidate();
       projects?.invalidate();
@@ -238,6 +252,7 @@ void app.whenReady().then(async () => {
     });
   }
 
+  boundServices = bridge.services;
   projects = new Projects(bridge.services, appRoot, __NIMI_ELECTRON_PRODUCTION__);
   batches = new Batches(bridge.services.storage, projects);
   app.on('before-quit', (event) => {
@@ -302,7 +317,7 @@ async function startPackagedRenderer(): Promise<string> {
     server.listen(0, '127.0.0.1', () => { const address = server.address() as net.AddressInfo; server.close(() => resolve(address.port)); });
   });
   const executable = path.join(appRoot, 'backend', process.platform === 'win32' ? 'videolingo-backend.exe' : 'videolingo-backend');
-  backend = spawn(executable, [String(port)], { cwd: appRoot, env: workerEnvironment(appRoot), windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+  backend = spawn(executable, [String(port)], { cwd: appRoot, env: workerEnvironment(appRoot, true), windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
   let failure = '';
   backend.on('error', error => { failure = error.message; });
   backend.stdout?.resume();

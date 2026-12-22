@@ -17,6 +17,7 @@ export function workerEnvironment(appRoot: string, packaged = false): NodeJS.Pro
   }
   env.PYTHONUTF8 = '1';
   env.PYTHONNOUSERSITE = '1';
+  env.PYTHONDONTWRITEBYTECODE = '1';
   env.PYTHONPATH = appRoot;
   if (packaged && (process.env.LOCALAPPDATA || process.env.TEMP || process.env.TMP)) {
     env.VIDEOLINGO_FONTS_DIR = path.join(process.env.LOCALAPPDATA || process.env.TEMP || process.env.TMP!, 'VideoLingo-Nimi', 'fonts');
@@ -32,7 +33,7 @@ export async function runMediaWorker<T>(appRoot: string, input: Record<string, u
   const executable = packaged
     ? path.join(appRoot, 'backend', process.platform === 'win32' ? 'videolingo-backend.exe' : 'videolingo-backend')
     : path.join(appRoot, '.venv', process.platform === 'win32' ? 'Scripts/python.exe' : 'bin/python');
-  const args = packaged ? ['worker'] : ['-X', 'utf8', '-m', 'core.nimi_worker'];
+  const args = packaged ? ['worker'] : ['-B', '-X', 'utf8', '-m', 'core.nimi_worker'];
   return new Promise<T>((resolve, reject) => {
     const child = spawn(executable, args, { cwd: appRoot, env: workerEnvironment(appRoot, packaged), windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
     let stdout = '';

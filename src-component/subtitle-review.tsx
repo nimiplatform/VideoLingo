@@ -4,10 +4,10 @@ import React, { useEffect, useState } from 'react';
 import { Button } from '@nimiplatform/kit/ui';
 import { useVideoLingoPlatform } from './platform.js';
 import { errorText, type VideoLingoProject } from '../src-electron/project-types.js';
-import { subtitleIssues, SUBTITLE_LIMIT, type SubtitleReview } from '../src-electron/subtitles.js';
+import { formatSrtTime, parseSrt, subtitleIssues, SUBTITLE_LIMIT, type SubtitleCue, type SubtitleReview } from '../src-electron/subtitles.js';
 
-export function SubtitleReviewPanel({ project, locale, disabled, saved, download }: {
-  project: VideoLingoProject; locale: string; disabled: boolean;
+export function SubtitleReviewPanel({ project, locale, disabled, saved, download, connected = true, onSeek }: {
+  project: VideoLingoProject; locale: string; disabled: boolean; connected?: boolean; onSeek?: (ms: number) => void;
   saved: (project: VideoLingoProject) => void; download: (path: string) => Promise<void>;
 }) {
   const { command } = useVideoLingoPlatform();
@@ -19,12 +19,24 @@ export function SubtitleReviewPanel({ project, locale, disabled, saved, download
   const readOnly = !!project.archivedAt || !!project.cleanupPending;
   const read = () => command('project.subtitles', { projectId: project.id }) as Promise<SubtitleReview>;
   useEffect(() => {
+    if (!connected) return;
     let active = true;
-    void read().then(value => { if (active) { if (!dirty) setReview(value); else if (review?.revision !== value.revision) setError(t('The saved subtitle revision changed; reload or review your retained draft before saving.', '已保存的字幕修订已变化；保存前请重新载入或检查保留的草稿。')); } }).catch(error => { if (active) setError(errorText(error)); });
+    void read().then(value => {
+      if (!active) return;
+      if (!dirty) { setReview(value); setError(''); }
+      else if (review?.revision !== value.revision) setError(t('The saved subtitle revision changed; reload or review your retained draft before saving.', '已保存的字幕修订已变化；保存前请重新载入或检查保留的草稿。'));
+    }).catch(error => {
+      if (active && !(error instanceof DOMException && error.name === 'AbortError')) setError(errorText(error));
+    });
     return () => { active = false; };
-  }, [project.id, project.translation?.key]);
+  }, [project.id, project.translation?.key, project.subtitleRevision?.revision, connected]);
   let issues: string[] = [], syntaxError = '';
-  if (review) try { issues = subtitleIssues(review, review.durationMs); } catch (error) { syntaxError = errorText(error); }
+  let sourceCues: SubtitleCue[] = [], translationCues: SubtitleCue[] = [];
+  if (review) {
+    try { issues = subtitleIssues(review, review.durationMs); } catch (error) { syntaxError = errorText(error); }
+    try { sourceCues = parseSrt(review[kind].source); } catch { sourceCues = []; }
+    try { translationCues = parseSrt(review[kind].translation); } catch { translationCues = []; }
+  }
   const issueLabel = (value: string) => !zh ? value : value.replace(/^display/u, '显示字幕').replace(/^dubbing/u, '配音字幕')
     .replace('source', '原文').replace('translation', '译文').replace('end must be after start', '结束时间必须晚于开始时间')
     .replace('time exceeds source duration', '时间超出媒体范围').replace('overlaps or precedes the previous cue', '与前一条重叠或顺序倒置')
@@ -76,6 +88,20 @@ export function SubtitleReviewPanel({ project, locale, disabled, saved, download
         <Button tone="secondary" disabled={disabled || busy || dirty} onClick={() => exportDraft(review.files[draftFile(side)]!)}>
           {side === 'source' ? t('Export saved source draft', '导出已保存原文草稿') : t('Export saved translation draft', '导出已保存译文草稿')}</Button>
       </div>)}</div>
+      {sourceCues.length > 0 && <details className="vl-subtitle-timeline"><summary>{t(`Timestamp timeline (${sourceCues.length} cues — click to seek)`, `时间轴校对（共 ${sourceCues.length} 条，点击时间戳跳转播放）`)}</summary>
+        <ol className="vl-timeline-list">{sourceCues.map((cue, index) => {
+          const translated = translationCues[index];
+          return <li key={index} className="vl-timeline-cue">
+            <Button type="button" tone="secondary" size="sm" disabled={!onSeek} onClick={() => onSeek?.(cue.start)}>
+              #{index + 1} · {formatSrtTime(cue.start)} → {formatSrtTime(cue.end)}
+            </Button>
+            <div className="vl-timeline-text">
+              <div>{cue.text}</div>
+              {translated && <div className="vl-timeline-translation">{translated.text}</div>}
+            </div>
+          </li>;
+        })}</ol>
+      </details>}
       {review.origin === 'user' && <details><summary>{t('Original model drafts', '原始模型草稿')}</summary><div className="vl-row">{(['source', 'translation'] as const).map(side =>
         <Button key={side} tone="secondary" disabled={disabled || busy} onClick={() => exportDraft(project.translation!.files[draftFile(side)]!)}>
           {side === 'source' ? t('Export original source draft', '导出原始原文草稿') : t('Export original translation draft', '导出原始译文草稿')}</Button>)}</div></details>}

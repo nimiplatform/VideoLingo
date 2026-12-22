@@ -6,7 +6,7 @@ import appIcon from '../docs/public/web-app-manifest-512x512.png';
 import { Workspace } from '../src-component/component.js';
 import { VideoLingoPlatformProvider } from '../src-component/platform.js';
 import type { FileChoiceIntent, WorkspaceDrafts, WorkspaceFiles } from '../src-component/workspace-files.js';
-import { workspaceAccess, remoteLocale } from './workspace-access.js';
+import { workspaceAccess, remoteLocale, subscribeRemoteShellSession } from './workspace-access.js';
 import { IdentityFiles } from './identity-files.js';
 import { createTunnelVideoLingoPlatform } from './tunnel-platform.js';
 import '../src-component/styles.css';
@@ -184,18 +184,6 @@ function IdentityWorkspace({
           {saved}
         </p>
       )}
-      <p className="vl-remote-note">
-        {locale === 'zh'
-          ? '保持 PC 上的 VideoLingo 运行。这里通过加密通道直接读取并编辑原 PC 项目；AI、批次和媒体处理仍在 PC 完成，导出保存到当前设备。'
-          : 'Keep VideoLingo open on your PC. This device reads and edits those original projects over your encrypted Nimi tunnel; AI, batches, and media processing stay on the PC, and exports save to this device.'}
-      </p>
-      {!scope && (
-        <p role="status" className="vl-remote-note">
-          {mountedOnce
-            ? (locale === 'zh' ? '正在重新连接 PC 工作区，当前草稿已保留。' : 'Reconnecting to your PC workspace. Your current draft is retained.')
-            : (locale === 'zh' ? '正在等待连接主电脑上的 VideoLingo…' : 'Waiting to connect to VideoLingo on your primary PC…')}
-        </p>
-      )}
       <div className="vl-remote-body">
         {mountedOnce && (
           <VideoLingoPlatformProvider platform={platform}>
@@ -227,21 +215,8 @@ function RemoteShell({ kind }: { kind: 'web' | 'android' }) {
     void waitForNimiShell({ signal: controller.signal })
       .then((shell) => {
         if (controller.signal.aborted) return;
-        let revoked = false;
-        const sync = () => {
-          if (shell.scope && !shell.scope.signal.aborted) revoked = false;
-          setSnapshot(revoked ? null : shell.snapshot);
-        };
-        const revoke = () => { revoked = true; setSnapshot(null); };
-        sync();
-        shell.addEventListener('nimi:state-change', sync);
-        shell.addEventListener('nimi:scope-change', sync);
-        shell.addEventListener('nimi:revoked', revoke);
-        cleanup = () => {
-          shell.removeEventListener('nimi:state-change', sync);
-          shell.removeEventListener('nimi:scope-change', sync);
-          shell.removeEventListener('nimi:revoked', revoke);
-        };
+        const subscription = subscribeRemoteShellSession(shell, setSnapshot);
+        cleanup = subscription.dispose;
       })
       .catch(() => undefined);
 
@@ -266,7 +241,7 @@ function RemoteShell({ kind }: { kind: 'web' | 'android' }) {
           </Button>
         </div>
       </header>
-      {access ? (
+      {access && (
         <IdentityWorkspace
           key={access.key}
           kind={kind}
@@ -275,13 +250,6 @@ function RemoteShell({ kind }: { kind: 'web' | 'android' }) {
           identitySignal={access.signal}
           scope={access.scope}
         />
-      ) : (
-        <p role="status" className="vl-remote-note">
-          {snapshot?.identity.status === 'signed-in'
-            ? (zh ? '请在 Nimi 中连接电脑并允许访问 VideoLingo。' : 'Connect your PC and allow access to VideoLingo in Nimi.')
-            : zh ? '请先登录 Nimi 账号以连接你主电脑上的 VideoLingo 工作区。'
-            : 'Sign in with your Nimi account to connect to VideoLingo on your primary PC.'}
-        </p>
       )}
     </div>
   );

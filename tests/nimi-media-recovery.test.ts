@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createNimiError } from '@nimiplatform/sdk/types';
+import { workerEnvironment } from '../src-electron/media-worker.ts';
 import { Projects } from '../src-electron/projects.ts';
 import type { VideoLingoProject } from '../src-electron/project-types.ts';
 
@@ -158,4 +159,68 @@ test('a new language request discards incomplete automatic recognition', async (
   assert.equal(f.counts().submissions, 1);
   assert.deepEqual(f.requestedLanguages, ['en']);
   assert.equal(f.read().chunks[0]!.resultPath, undefined);
+});
+
+test('overlapping transcription start calls while active deduplicate without a second upload or submission', async () => {
+  const f = fixture('transcribe', 'NOT_FOUND');
+  const project = f.read();
+  delete project.runtimeJobId;
+  project.state = 'ready';
+  project.chunks[1] = { assetPath: 'chunk1', offsetSeconds: 1, durationSeconds: 1 };
+  let releaseUpload!: () => void;
+  const uploadBlocked = new Promise<void>(resolve => { releaseUpload = resolve; });
+  let uploadCalls = 0;
+  let submitCalls = 0;
+  const slowApp = new Projects({
+    storage: {
+      readJson: async () => ({ value: structuredClone(project) }),
+      writeJson: async (_: string, value: VideoLingoProject) => { Object.assign(project, structuredClone(value)); },
+      assets: { read: async () => ({ body: (async function* () { yield new Uint8Array([1]); })() }) },
+    } as never,
+    aiConfig: {
+      get: async () => ({
+        config: { capabilities: [{ capabilityContract: 'audio.transcribe', route: { oneofKind: 'local', local: {} } }] },
+        effectiveSelections: [{ capabilityContract: 'audio.transcribe', state: 'ready', resource: { oneofKind: 'local', local: { loadoutRef: 'selection' } } }],
+      }),
+    } as never,
+    ai: {
+      text: {} as never,
+      artifacts: {
+        uploadStream: async () => {
+          uploadCalls += 1;
+          await uploadBlocked;
+          throw createNimiError({ message: 'Stopped after dedup check', reasonCode: 'APP_AUTHORIZATION_DENIED', retryable: false });
+        },
+      } as never,
+      scenarioJobs: {
+        submit: async () => { submitCalls += 1; throw new Error('Should not reach submit'); },
+      } as never,
+    },
+  }, process.cwd());
+
+  const firstCall = await slowApp.start(id, 'en');
+  const secondCall = await slowApp.start(id, 'en');
+  assert.equal(secondCall.runId, firstCall.runId);
+  await assert.rejects(slowApp.separate(id), /Wait for the current project task/);
+  releaseUpload();
+  await slowApp.settled(id);
+  assert.equal(uploadCalls, 1);
+  assert.equal(submitCalls, 0);
+});
+
+test('completed preview transcoding deduplicates reconnect retries without running the worker again', async () => {
+  const f = fixture('transcribe', 'NOT_FOUND');
+  const project = f.read();
+  project.state = 'ready';
+  project.mediaPreview = { sourceHash: project.source!.sha256, state: 'completed', assetPath: `projects/${id}/media-preview/fixture.mp4`, durationSeconds: 2, sourceDurationSeconds: 2, videoCopied: true, width: 1280, height: 720 };
+  const result = await f.app.prepareMediaPreview(id);
+  assert.equal(result.mediaPreview?.state, 'completed');
+  assert.equal(result.mediaPreview?.assetPath, `projects/${id}/media-preview/fixture.mp4`);
+});
+
+test('workerEnvironment suppresses Python bytecode writes to avoid .pyc leaks', () => {
+  const env = workerEnvironment(process.cwd(), true);
+  assert.equal(env.PYTHONDONTWRITEBYTECODE, '1');
+  assert.equal(env.PYTHONNOUSERSITE, '1');
+  assert.equal(env.PYTHONUTF8, '1');
 });

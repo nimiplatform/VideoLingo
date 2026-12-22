@@ -22,18 +22,54 @@ import './styles.css';
 
 import { useVideoLingoPlatform } from './platform.js';
 
-function SeparationAudio({ assetPath, label }: { assetPath: string; label: string }) {
+function isAbortError(error: unknown): boolean {
+  return error instanceof DOMException && error.name === 'AbortError';
+}
+
+function useRetainedMediaUrl(assetPath: string | undefined, connected: boolean) {
   const platform = useVideoLingoPlatform();
-  const command = platform.command;
   const [url, setUrl] = useState('');
   const [error, setError] = useState('');
+  const loadedAsset = useRef('');
+  const handleRef = useRef<Awaited<ReturnType<typeof platform.openMedia>> | undefined>(undefined);
+
   useEffect(() => {
-    let active = true;
-    let handle: Awaited<ReturnType<typeof platform.openMedia>> | undefined;
-    void platform.openMedia(assetPath).then(value => { handle = value; if (active) setUrl(value.url); else void value.revoke(); })
-      .catch(error => { if (active) setError(errorText(error)); });
-    return () => { active = false; if (handle) void handle.revoke(); };
+    loadedAsset.current = '';
+    setUrl('');
+    setError('');
+    const previous = handleRef.current;
+    handleRef.current = undefined;
+    if (previous) void previous.revoke();
+    return () => {
+      loadedAsset.current = '';
+      const current = handleRef.current;
+      handleRef.current = undefined;
+      if (current) void current.revoke();
+    };
   }, [assetPath]);
+
+  useEffect(() => {
+    if (!assetPath || !connected || loadedAsset.current === assetPath) return;
+    let active = true;
+    setError('');
+    void platform.openMedia(assetPath).then(value => {
+      if (!active) { void value.revoke(); return; }
+      const previous = handleRef.current;
+      handleRef.current = value;
+      loadedAsset.current = assetPath;
+      setUrl(value.url);
+      if (previous && previous !== value) void previous.revoke();
+    }).catch(err => {
+      if (active && !isAbortError(err)) setError(errorText(err));
+    });
+    return () => { active = false; };
+  }, [assetPath, connected, platform]);
+
+  return { url, error, setError };
+}
+
+function SeparationAudio({ assetPath, label, connected = true }: { assetPath: string; label: string; connected?: boolean }) {
+  const { url, error } = useRetainedMediaUrl(assetPath, connected);
   return <div><strong>{label}</strong>{url && <audio controls src={url} aria-label={label} />}{error && <p role="alert">{error}</p>}</div>;
 }
 
@@ -73,26 +109,20 @@ function DubbingPanel({ project, locale, bound, disabled, run, cancel, dub, down
     {preview?.error && <p className="vl-error" role="alert">{preview.error}</p>}
     {preview?.voiceAssetId && <p>{t('Saved voice', '已保存音色')}：{preview.voiceAssetId}</p>}
     {preview?.state === 'completed' && preview.text && <textarea aria-label={t('Preview translation', '预览译文')} readOnly value={preview.text} rows={3} />}
-    {preview?.state === 'completed' && preview.audioPath && <><p>{preview.durationSeconds?.toFixed(3)} s · {preview.sampleRateHz} Hz · {preview.channels} {t('channels', '声道')}</p><SeparationAudio assetPath={preview.audioPath} label={t('Voice preview', '声音预览')} /></>}
+    {preview?.state === 'completed' && preview.audioPath && <><p>{preview.durationSeconds?.toFixed(3)} s · {preview.sampleRateHz} Hz · {preview.channels} {t('channels', '声道')}</p><SeparationAudio assetPath={preview.audioPath} label={t('Voice preview', '声音预览')} connected={bound} /></>}
     </details>
       {project.dubbing && <p role="status">{t('Dubbing', '配音')}：{project.dubbing.state} · {project.dubbing.step} · {Object.keys(project.dubbing.audio).length} {t('received speech clips', '已接收音频段')}</p>}
       {project.dubbing?.error && <p className="vl-error" role="alert">{project.dubbing.error}</p>}
       {project.dubbing?.state === 'completed' && <>
-        <SeparationAudio assetPath={project.dubbing.files['output/dub_with_background.wav']!} label={t('Dubbed audio with background', '配音与背景混合')} />
-        {project.dubbing.files['output/output_dub.mp4'] && <DubbingVideo assetPath={project.dubbing.files['output/output_dub.mp4']!} />}
+        <SeparationAudio assetPath={project.dubbing.files['output/dub_with_background.wav']!} label={t('Dubbed audio with background', '配音与背景混合')} connected={bound} />
+        {project.dubbing.files['output/output_dub.mp4'] && <DubbingVideo assetPath={project.dubbing.files['output/output_dub.mp4']!} connected={bound} />}
         <div className="vl-row">{Object.entries(project.dubbing.files).map(([name, assetPath]) => <Button key={name} tone="secondary" onClick={() => void download(assetPath)}>{name.split('/').pop()}</Button>)}</div>
       </>}
   </section>;
 }
 
-function DubbingVideo({ assetPath, label = 'Dubbed video' }: { assetPath: string; label?: string }) {
-  const platform = useVideoLingoPlatform();
-  const command = platform.command;
-  const [url, setUrl] = useState(''); const [error, setError] = useState('');
-  useEffect(() => { let active = true; let handle: Awaited<ReturnType<typeof platform.openMedia>> | undefined;
-    void platform.openMedia(assetPath).then(value => { handle = value; if (active) setUrl(value.url); else void value.revoke(); }).catch(error => setError(errorText(error)));
-    return () => { active = false; if (handle) void handle.revoke(); };
-  }, [assetPath]);
+function DubbingVideo({ assetPath, label = 'Dubbed video', connected = true }: { assetPath: string; label?: string; connected?: boolean }) {
+  const { url, error } = useRetainedMediaUrl(assetPath, connected);
   return <>{url && <video src={url} controls aria-label={label} />}{error && <p role="alert">{error}</p>}</>;
 }
 
@@ -113,24 +143,15 @@ function TranslationPanel({ project, locale, disabled, run, cancel, download }: 
   </section>;
 }
 
-function MediaPreview({ project, prepare, disabled }: { project: VideoLingoProject; prepare: () => Promise<void>; disabled: boolean }) {
-  const platform = useVideoLingoPlatform();
-  const [url, setUrl] = useState('');
-  const [error, setError] = useState('');
+function MediaPreview({ project, prepare, disabled, connected = true, mediaRef }: {
+  project: VideoLingoProject; prepare: () => Promise<void>; disabled: boolean; connected?: boolean;
+  mediaRef?: React.MutableRefObject<HTMLMediaElement | null>;
+}) {
   const videoInput = !!project.source && ['mp4', 'mov', 'avi', 'mkv', 'flv', 'wmv', 'webm'].includes(project.source.name.split('.').pop()!.toLowerCase());
   const converted = project.mediaPreview?.sourceHash === project.source?.sha256 && project.mediaPreview?.state === 'completed';
   const needsConversion = videoInput && !['video/mp4', 'video/webm'].includes(project.source?.mediaType || '');
   const assetPath = converted ? project.mediaPreview?.assetPath : needsConversion ? undefined : project.source?.assetPath;
-  useEffect(() => {
-    let active = true;
-    let handle: Awaited<ReturnType<typeof platform.openMedia>> | undefined;
-    setUrl(''); setError('');
-    if (assetPath) void platform.openMedia(assetPath).then(value => {
-      handle = value;
-      if (active) setUrl(value.url); else void value.revoke();
-    }).catch(error => { if (active) setError(errorText(error)); });
-    return () => { active = false; if (handle) void handle.revoke(); };
-  }, [assetPath]);
+  const { url, error, setError } = useRetainedMediaUrl(assetPath, connected);
   if (!project.source) return null;
   return <>
     {videoInput && (needsConversion || error) && !converted && <><p>Generate a compatible MP4 preview. The original remains the processing input.</p>
@@ -138,8 +159,8 @@ function MediaPreview({ project, prepare, disabled }: { project: VideoLingoProje
     {project.mediaPreview?.state === 'preparing' && <p role="status">Preparing preview…</p>}
     {project.mediaPreview?.error && <p className="vl-error" role="alert">Preview: {project.mediaPreview.error}</p>}
     {error && <p className="vl-error" role="alert">Preview: {error}</p>}
-    {url && (videoInput ? <video controls src={url} aria-label={project.source.name} onError={() => setError('This browser cannot decode the video.')} />
-      : <audio controls src={url} aria-label={project.source.name} />)}
+    {url && (videoInput ? <video ref={element => { if (mediaRef) mediaRef.current = element; }} controls src={url} aria-label={project.source.name} onError={() => setError('This browser cannot decode the video.')} />
+      : <audio ref={element => { if (mediaRef) mediaRef.current = element; }} controls src={url} aria-label={project.source.name} />)}
   </>;
 }
 
@@ -173,6 +194,16 @@ export function Workspace({ locale, connected = true }: { locale: string; connec
   const restoringSelection = useRef(platform.drafts?.read('workspace-project') !== undefined);
   const uploadAbort = useRef<AbortController | null>(null);
   const accessRead = useRef<AbortController | null>(null);
+  const mediaRef = useRef<HTMLMediaElement | null>(null);
+
+  const seekMedia = (ms: number) => {
+    const element = mediaRef.current;
+    if (!element) return;
+    const target = Math.max(0, ms / 1000);
+    element.currentTime = Number.isFinite(element.duration) && element.duration > 0 ? Math.min(target, element.duration) : target;
+    element.scrollIntoView?.({ behavior: 'smooth', block: 'nearest' });
+    void element.play?.().catch(() => {});
+  };
 
   const choose = (value: VideoLingoProject | null) => {
     selectedId.current = value?.id || ''; setRememberedProject(selectedId.current);
@@ -191,13 +222,24 @@ export function Workspace({ locale, connected = true }: { locale: string; connec
       const values = await command<VideoLingoProject[]>('projects.list');
       read.signal.throwIfAborted();
       setProjects(values);
-      choose(values.find(value => value.id === selectedId.current) || (restoringSelection.current ? null : values.find(value => !value.archivedAt)) || null);
+      const targetId = selectedId.current || rememberedProject;
+      const matched = values.find(value => value.id === targetId) || (restoringSelection.current ? null : values.find(value => !value.archivedAt)) || null;
+      if (matched && project?.id === matched.id) {
+        selectedId.current = matched.id;
+        setRememberedProject(matched.id);
+        setProject(matched);
+      } else {
+        choose(matched);
+      }
       setReadInterrupted(false);
     } catch (error) {
-      if (read.signal.aborted) return;
+      if (read.signal.aborted || isAbortError(error)) return;
       setBound(false); setReadInterrupted(authenticated);
       if (authenticated) console.warn('VideoLingo Host read failed', hostReadFailure('videolingo.projects.list', error));
-      selectedId.current = ''; setProject(null); setProjects([]); setError(errorText(error));
+      if (platform.kind === 'desktop') {
+        selectedId.current = ''; setProject(null); setProjects([]);
+      }
+      setError(errorText(error));
     } finally { if (accessRead.current === read) setCheckingAccess(false); }
   };
   useEffect(() => {
@@ -210,7 +252,7 @@ export function Workspace({ locale, connected = true }: { locale: string; connec
   }, [connected]);
   useEffect(() => {
     const id = project?.id;
-    if (!id || !connected) return;
+    if (!id || !connected || !authorized) return;
     let active = true;
     const timer = setInterval(() => {
       void command<VideoLingoProject>('project.get', { projectId: id }).then(value => {
@@ -219,17 +261,19 @@ export function Workspace({ locale, connected = true }: { locale: string; connec
           setProjects(previous => previous.map(item => item.id === id ? value : item));
         }
       }).catch(error => {
-        if (active && selectedId.current === id) {
-          active = false; clearInterval(timer);
-          console.warn('VideoLingo Host read failed', hostReadFailure('videolingo.project.get', error));
+        if (!active || selectedId.current !== id || isAbortError(error)) return;
+        active = false; clearInterval(timer);
+        console.warn('VideoLingo Host read failed', hostReadFailure('videolingo.project.get', error));
+        setReadInterrupted(true); setError(errorText(error)); setBound(false);
+        if (platform.kind === 'desktop') {
           // Hide cached business data until an explicit refresh confirms its scope.
           // A failed Host read alone does not prove Nimi authentication was lost.
-          selectedId.current = ''; setReadInterrupted(true); setError(errorText(error)); setProject(null); setProjects([]); setBound(false);
+          selectedId.current = ''; setProject(null); setProjects([]);
         }
       });
     }, 1800);
     return () => { active = false; clearInterval(timer); };
-  }, [project?.id, connected]);
+  }, [project?.id, connected, authorized]);
 
   const perform = async (operation: () => Promise<void>) => {
     setBusy(true); setError(''); setNotice('');
@@ -310,16 +354,14 @@ export function Workspace({ locale, connected = true }: { locale: string; connec
     : { empty: 'Waiting for media', ready: 'Ready to transcribe', preparing: 'Preparing audio', transcribing: 'Transcribing', saving: 'Saving transcription', paused: 'Paused', transcribed: 'Transcription complete', 'no-speech': 'No speech detected', canceled: 'Stopped', failed: 'Failed', interrupted: 'Ready to resume' };
 
   return <div className="vl-workspace">
-    {!bound && (
+    {!bound && (checkingAccess || readInterrupted) && (
       <p role="status" className="vl-notice">
         {checkingAccess
           ? t('Opening your projects…', '正在打开项目…')
-          : readInterrupted
-            ? t('Project access was interrupted. Refresh to reconnect.', '项目读取中断，请刷新重连。')
-            : t('Connect to Nimi Home to open your projects.', '连接 Nimi Home 后可打开项目。')}
+          : t('Project access was interrupted. Refresh to reconnect.', '项目读取中断，请刷新重连。')}
       </p>
     )}
-    {error && <div className="vl-error" role="alert">{error}</div>}
+    {error && <SubtitleIssue message={error} t={t} />}
     {notice && <div className="vl-notice" role="status">{notice}</div>}
     {uploadProgress && <section className="vl-upload-progress" role="status"><p>{t('Importing media', '正在导入媒体')}：{uploadProgress.name} · {Math.round(uploadProgress.bytes / uploadProgress.total * 100)}%</p>
       <progress value={uploadProgress.bytes} max={uploadProgress.total} /><Button tone="secondary" onClick={() => uploadAbort.current?.abort()}>{t('Cancel import', '取消导入')}</Button></section>}
@@ -398,7 +440,7 @@ export function Workspace({ locale, connected = true }: { locale: string; connec
         <WorkspaceFileInput inputKey={`project-media/${project.id}`} pickerLabel={t('Choose media', '选择媒体')} aria-label={t('Upload local media file', '上传本地媒体文件')} accept=".mp4,.mov,.avi,.mkv,.flv,.wmv,.webm,.wav,.mp3,.flac,.m4a" disabled={!bound || busy || working || !editable || !!project.source}
           onFiles={files => { const file = files[0]; if (file) void perform(() => upload(file)); }} />
         {busy && <p role="status">{t('Working…', '正在处理…')}</p>}
-        <MediaPreview project={project} disabled={busy || working || !bound || !editable} prepare={() => perform(async () => {
+        <MediaPreview project={project} connected={bound} mediaRef={mediaRef} disabled={busy || working || !bound || !editable} prepare={() => perform(async () => {
           const id = project.id; const value = await command<VideoLingoProject>('project.prepare-preview', { projectId: id }); if (selectedId.current === id) setProject(value);
         })} />
         {(project.source || project.cleanupPending === 'media') && <><p>{t('Clear this project’s media and processing files to choose another source. Other projects are kept.', '清空本项目的媒体和处理文件，再选择新来源。其他项目保留。')}</p>
@@ -442,9 +484,9 @@ export function Workspace({ locale, connected = true }: { locale: string; connec
           const value = await command<VideoLingoProject>('project.get', { projectId: id }); if (selectedId.current === id) setProject(value);
         })}>{t('Start subtitle processing', '开始字幕处理')}</Button>
       </section>
-      <WorkflowStatus workflowId={project.workflowId} locale={locale} audioOnly={project.source?.mediaType.startsWith('audio/')} onRunning={setWorkflowRunning}
+      <WorkflowStatus workflowId={project.workflowId} locale={locale} connected={bound} disabled={busy || !bound} audioOnly={project.source?.mediaType.startsWith('audio/')} onRunning={setWorkflowRunning}
         read={id => command<Batch>('batch.get', { batchId: id })} control={(id, action) => command<Batch>(`batch.${action}`, { batchId: id })} />
-      {project.subtitleVideo && <section className="vl-section"><h3>{t('Subtitle video', '字幕视频')}</h3><DubbingVideo assetPath={project.subtitleVideo.assetPath} label={t('Subtitle video', '字幕视频')} />
+      {project.subtitleVideo && <section className="vl-section"><h3>{t('Subtitle video', '字幕视频')}</h3><DubbingVideo assetPath={project.subtitleVideo.assetPath} label={t('Subtitle video', '字幕视频')} connected={bound} />
         <Button tone="secondary" onClick={() => void perform(() => download(project.subtitleVideo!.assetPath))}>output_sub.mp4</Button></section>}
       <details><summary>{t('Individual processing steps and details', '分步处理与详情')}</summary>
       <section className="vl-section"><h3>{t('b. Recognize speech', 'b. 识别语音')}</h3>
@@ -475,8 +517,8 @@ export function Workspace({ locale, connected = true }: { locale: string; connec
         {project.separation?.error && <p className="vl-error" role="alert">{project.separation.error}</p>}
         {project.separation?.state === 'completed' && project.separation.vocalsPath && project.separation.backgroundPath && <>
           <p>{project.separation.sampleRateHz} Hz · {project.separation.channels} {t('channels', '声道')} · {project.separation.durationSeconds?.toFixed(3)} s</p>
-          <SeparationAudio assetPath={project.separation.vocalsPath} label={t('Vocals', '人声')} />
-          <SeparationAudio assetPath={project.separation.backgroundPath} label={t('Background', '背景音')} />
+          <SeparationAudio assetPath={project.separation.vocalsPath} label={t('Vocals', '人声')} connected={bound} />
+          <SeparationAudio assetPath={project.separation.backgroundPath} label={t('Background', '背景音')} connected={bound} />
           <div className="vl-row"><Button tone="secondary" onClick={() => void perform(async () => { await platform.storage.assets.reveal(project.separation!.vocalsPath!); })}>{t('Show vocals file', '显示人声文件')}</Button>
             <Button tone="secondary" onClick={() => void perform(async () => { await platform.storage.assets.reveal(project.separation!.backgroundPath!); })}>{t('Show background file', '显示背景音文件')}</Button></div>
         </>}
@@ -505,7 +547,7 @@ export function Workspace({ locale, connected = true }: { locale: string; connec
           if (selectedId.current === id) setProject(value);
         })} />
       </details>
-      {project.translation?.state === 'completed' && <details><summary>{t('Proofread and export subtitles', '校对与导出字幕')}</summary><SubtitleReviewPanel key={`review-${project.id}-${project.translation.key}`} project={project} locale={locale} disabled={working || busy || !bound}
+      {project.translation?.state === 'completed' && <details><summary>{t('Proofread and export subtitles', '校对与导出字幕')}</summary><SubtitleReviewPanel key={`review-${project.id}-${project.translation.key}`} project={project} locale={locale} connected={bound} onSeek={seekMedia} disabled={working || busy || !bound}
         saved={value => { if (selectedId.current === value.id) setProject(value); }} download={assetPath => perform(() => download(assetPath))} /></details>}
       {project.translation?.state === 'completed' && !project.source?.mediaType.startsWith('audio/') && project.subtitleVideo?.translationKey !== subtitleKey(project) && <div className="vl-row"><Button disabled={!bound || busy || working || !editable} onClick={() => void perform(async () => {
         const id = project.id; const value = await command<VideoLingoProject>('project.render-subtitles', { projectId: id }); if (selectedId.current === id) setProject(value);

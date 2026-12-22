@@ -32,6 +32,11 @@
 .vl-notice { background: #eef5fa; padding: 10px; border-radius: 6px; }
 .vl-subtitle-pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
 .vl-subtitle-pair textarea { font: 13px/1.5 ui-monospace, monospace; margin: 8px 0; }
+.vl-subtitle-timeline { margin: 12px 0; border: 1px solid #dce3e7; border-radius: 8px; padding: 0 12px; }
+.vl-timeline-list { list-style: none; padding: 0; margin: 0 0 12px; max-height: 320px; overflow: auto; display: grid; gap: 8px; }
+.vl-timeline-cue { display: flex; flex-wrap: wrap; gap: 10px; align-items: flex-start; padding: 8px; border: 1px solid #e5ecef; border-radius: 6px; background: #fafcfd; }
+.vl-timeline-text { flex: 1; min-width: 200px; font-size: 13px; line-height: 1.45; }
+.vl-timeline-translation { color: #265955; margin-top: 2px; }
 .vl-settings-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 12px; margin: 14px 0; }
 .vl-settings-grid label { display: grid; gap: 4px; }
 @media (max-width: 700px) { .vl-subtitle-pair { grid-template-columns: 1fr; } }

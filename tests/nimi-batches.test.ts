@@ -174,3 +174,36 @@ test('queued translation uses the saved style and ignores later project edits', 
   assert.equal(result.items[0]!.error, 'Translation requested');
   assert.deepEqual(f.started, []);
 });
+
+test('reconnecting or overlapping runProject and resume calls never duplicate an active batch or transcription job', async () => {
+  const f = setup();
+  let finishStart!: (project: VideoLingoProject) => void;
+  let startEntered!: () => void;
+  const entered = new Promise<void>(resolve => { startEntered = resolve; });
+  f.methods.start = async id => {
+    f.started.push(id);
+    startEntered();
+    return new Promise(resolve => { finishStart = resolve; });
+  };
+  const batches = f.make();
+  const [firstRun, secondRun] = await Promise.all([
+    batches.runProject(first, 'subtitles'),
+    batches.runProject(first, 'subtitles'),
+  ]);
+  await entered;
+  const thirdRun = await batches.runProject(first, 'subtitles');
+  const resumedAgain = await batches.resume(firstRun.id);
+  assert.equal(secondRun.id, firstRun.id);
+  assert.equal(thirdRun.id, firstRun.id);
+  assert.equal(resumedAgain.id, firstRun.id);
+  assert.equal((f.data.get('batches/index.json') as string[]).length, 1);
+  assert.deepEqual(f.started, [first]);
+
+  const other = await batches.create('Other queue', [f.items[1]!]);
+  await assert.rejects(batches.resume(other.id), /Pause the running batch/);
+
+  const pausing = batches.pause(firstRun.id);
+  finishStart(f.projects.get(first)!);
+  await pausing;
+  assert.deepEqual(f.started, [first]);
+});

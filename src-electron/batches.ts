@@ -68,69 +68,77 @@ export class Batches {
   async create(title: string, inputs: BatchItemInput[], purpose: Batch['purpose'] = 'batch'): Promise<Batch> {
     if (!Array.isArray(inputs) || !inputs.length || inputs.length > 1000) throw new Error('Choose 1–1000 batch entries');
     if (new Set(inputs.map(item => item.projectId)).size !== inputs.length) throw new Error('Each batch entry requires its own project');
-    return this.serial(async () => {
-      const epoch = this.epoch, now = new Date().toISOString(); const items: BatchItem[] = [];
-      for (let input of inputs) {
-        projectId(input.projectId);
-        if (input.dubbing) input = { ...input, dubbing: validateDubbingInput(input.projectId, input.dubbing) };
-        const project = await this.projects.get(input.projectId);
-        if (project.archivedAt || project.cleanupPending) throw new Error('Restore the project and finish any pending cleanup before queueing it');
-        if (!project.source) throw new Error('Import each batch source before creating the queue');
-        const settings = validateBusinessSettings({ ...businessSettings(project), ...input.settings, sourceLanguage: input.sourceLanguage,
-          targetLanguage: input.targetLanguage, burnSubtitles: input.burnSubtitles,
-          vocalEnhancement: input.vocalEnhancement ?? input.settings?.vocalEnhancement ?? businessSettings(project).vocalEnhancement });
-        const sourceSubtitleId = project.sourceSubtitles?.id;
-        items.push({ ...input, settings, vocalEnhancement: settings.vocalEnhancement, id: randomUUID(), sourceHash: project.source.sha256,
-          sourceSubtitleId, title: project.title, state: 'queued', step: sourceSubtitleId ? 'translate' : 'transcribe' });
-      }
-      const batch: Batch = { id: randomUUID(), title: title.trim().slice(0, 120) || 'Batch', purpose, state: 'ready', createdAt: now, updatedAt: now, items };
-      const ids = await this.ids(); await this.save(batch, epoch, 'all'); await this.storage.writeJson('batches/index.json', [...ids, batch.id]);
-      return batch;
-    });
+    return this.serial(() => this.createLocked(title, inputs, purpose));
+  }
+  private async createLocked(title: string, inputs: BatchItemInput[], purpose: Batch['purpose'] = 'batch'): Promise<Batch> {
+    const epoch = this.epoch, now = new Date().toISOString(); const items: BatchItem[] = [];
+    for (let input of inputs) {
+      projectId(input.projectId);
+      if (input.dubbing) input = { ...input, dubbing: validateDubbingInput(input.projectId, input.dubbing) };
+      const project = await this.projects.get(input.projectId);
+      if (project.archivedAt || project.cleanupPending) throw new Error('Restore the project and finish any pending cleanup before queueing it');
+      if (!project.source) throw new Error('Import each batch source before creating the queue');
+      const settings = validateBusinessSettings({ ...businessSettings(project), ...input.settings, sourceLanguage: input.sourceLanguage,
+        targetLanguage: input.targetLanguage, burnSubtitles: input.burnSubtitles,
+        vocalEnhancement: input.vocalEnhancement ?? input.settings?.vocalEnhancement ?? businessSettings(project).vocalEnhancement });
+      const sourceSubtitleId = project.sourceSubtitles?.id;
+      items.push({ ...input, settings, vocalEnhancement: settings.vocalEnhancement, id: randomUUID(), sourceHash: project.source.sha256,
+        sourceSubtitleId, title: project.title, state: 'queued', step: sourceSubtitleId ? 'translate' : 'transcribe' });
+    }
+    const batch: Batch = { id: randomUUID(), title: title.trim().slice(0, 120) || 'Batch', purpose, state: 'ready', createdAt: now, updatedAt: now, items };
+    const ids = await this.ids(); await this.save(batch, epoch, 'all'); await this.storage.writeJson('batches/index.json', [...ids, batch.id]);
+    return batch;
   }
   async runProject(id: string, purpose: 'subtitles' | 'dubbing', dubbing?: DubbingInput): Promise<Batch> {
-    const project = await this.projects.get(projectId(id));
-    if (project.archivedAt) throw new Error('Restore the archived project before processing');
+    projectId(id);
     if (purpose === 'dubbing') {
       if (!dubbing) throw new Error('Choose a dubbing voice');
       dubbing = validateDubbingInput(id, dubbing);
-      await this.projects.validateSubtitles(id);
     }
-    const settings = businessSettings(project);
-    const input: BatchItemInput = { projectId: id, sourceLanguage: settings.sourceLanguage, targetLanguage: settings.targetLanguage,
-      burnSubtitles: purpose === 'subtitles' && settings.burnSubtitles && !project.source?.mediaType.startsWith('audio/'), vocalEnhancement: settings.vocalEnhancement, settings, ...(dubbing ? { dubbing } : {}) };
-    if (project.workflowId) {
-      const prior = await this.get(project.workflowId);
-      const entry = prior.items[0];
-      if (prior.purpose === purpose && prior.items.length === 1 && entry?.projectId === id && prior.state !== 'completed'
-        && entry.sourceSubtitleId === project.sourceSubtitles?.id && entry.sourceLanguage === input.sourceLanguage && entry.targetLanguage === input.targetLanguage
-        && entry.burnSubtitles === input.burnSubtitles && !!entry.vocalEnhancement === !!input.vocalEnhancement
-        && Object.keys({ ...entry.settings, ...settings }).every(key => key === 'burnSubtitles'
-          || entry.settings?.[key as keyof BusinessSettings] === settings[key as keyof BusinessSettings])
-        && (!dubbing || entry.dubbing && sameVoice(entry.dubbing, dubbing))) return this.resume(prior.id);
-    }
-    const batch = await this.create(project.title, [input], purpose);
-    await this.projects.setWorkflow(id, batch.id, dubbing);
-    return this.resume(batch.id);
+    return this.serial(async () => {
+      const project = await this.projects.get(id);
+      if (project.archivedAt) throw new Error('Restore the archived project before processing');
+      if (purpose === 'dubbing') await this.projects.validateSubtitles(id);
+      const settings = businessSettings(project);
+      const input: BatchItemInput = { projectId: id, sourceLanguage: settings.sourceLanguage, targetLanguage: settings.targetLanguage,
+        burnSubtitles: purpose === 'subtitles' && settings.burnSubtitles && !project.source?.mediaType.startsWith('audio/'), vocalEnhancement: settings.vocalEnhancement, settings, ...(dubbing ? { dubbing } : {}) };
+      if (project.workflowId) {
+        const prior = await this.get(project.workflowId);
+        const entry = prior.items[0];
+        if (prior.purpose === purpose && prior.items.length === 1 && entry?.projectId === id && prior.state !== 'completed'
+          && entry.sourceSubtitleId === project.sourceSubtitles?.id && entry.sourceLanguage === input.sourceLanguage && entry.targetLanguage === input.targetLanguage
+          && entry.burnSubtitles === input.burnSubtitles && !!entry.vocalEnhancement === !!input.vocalEnhancement
+          && Object.keys({ ...entry.settings, ...settings }).every(key => key === 'burnSubtitles'
+            || entry.settings?.[key as keyof BusinessSettings] === settings[key as keyof BusinessSettings])
+          && (!dubbing || entry.dubbing && sameVoice(entry.dubbing, dubbing))) return this.resumeLocked(prior.id);
+      }
+      const batch = await this.createLocked(project.title, [input], purpose);
+      await this.projects.setWorkflow(id, batch.id, dubbing);
+      return this.resumeLocked(batch.id);
+    });
   }
   async resume(id: string): Promise<Batch> {
-    return this.serial(async () => {
-      if (this.active) throw new Error('Pause the running batch before continuing another');
-      const batch = await this.get(id); const pending = batch.items.filter(item => item.state !== 'completed');
-      if (!pending.length) return batch;
-      for (const item of pending) {
-        const project = await this.projects.get(item.projectId);
-        if (project.archivedAt || project.cleanupPending) throw new Error('Restore the project and finish any pending cleanup before resuming');
-      }
-      this.projects.claim(pending.map(item => item.projectId), id);
-      const task: ActiveBatch = { pause: false, epoch: this.epoch }; this.active = { id, task };
-      batch.state = 'running';
-      try { await this.save(batch, task.epoch); } catch (error) { this.projects.release(id); this.active = undefined; throw error; }
-      task.done = this.run(batch, task).catch(error => console.error('Batch stopped:', errorText(error))).finally(() => {
-        this.projects.release(id); if (this.active?.task === task) this.active = undefined;
-      });
-      return batch;
+    return this.serial(() => this.resumeLocked(id));
+  }
+  private async resumeLocked(id: string): Promise<Batch> {
+    if (this.active) {
+      if (this.active.id === id) return this.get(id);
+      throw new Error('Pause the running batch before continuing another');
+    }
+    const batch = await this.get(id); const pending = batch.items.filter(item => item.state !== 'completed');
+    if (!pending.length) return batch;
+    for (const item of pending) {
+      const project = await this.projects.get(item.projectId);
+      if (project.archivedAt || project.cleanupPending) throw new Error('Restore the project and finish any pending cleanup before resuming');
+    }
+    this.projects.claim(pending.map(item => item.projectId), id);
+    const task: ActiveBatch = { pause: false, epoch: this.epoch }; this.active = { id, task };
+    batch.state = 'running';
+    try { await this.save(batch, task.epoch); } catch (error) { this.projects.release(id); this.active = undefined; throw error; }
+    task.done = this.run(batch, task).catch(error => console.error('Batch stopped:', errorText(error))).finally(() => {
+      this.projects.release(id); if (this.active?.task === task) this.active = undefined;
     });
+    return batch;
   }
   async pause(id: string): Promise<Batch> {
     const current = this.active;

@@ -1,6 +1,11 @@
 import test from 'node:test';
 import type { NimiAppSessionSnapshot } from '@nimiplatform/app-shell';
-import { workspaceAccess, remoteLocale } from '../src-web/workspace-access.ts';
+import {
+  workspaceAccess,
+  remoteLocale,
+  subscribeRemoteShellSession,
+  type RemoteShellEventSource,
+} from '../src-web/workspace-access.ts';
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import { createHash } from 'node:crypto';
@@ -388,4 +393,259 @@ test('the remote language honors a supported URL language before the browser pre
   assert.equal(remoteLocale(new URL('https://example.test/?lang=zh-CN'), 'en'), 'zh');
   assert.equal(remoteLocale(new URL('https://example.test/?lang=en'), 'zh-CN'), 'en');
   assert.equal(remoteLocale(new URL('https://example.test/?lang=other'), 'zh-CN'), 'zh');
+});
+
+class MockRemoteShell extends EventTarget implements RemoteShellEventSource {
+  snapshot: NimiAppSessionSnapshot | null;
+
+  constructor(initial: NimiAppSessionSnapshot | null) {
+    super();
+    this.snapshot = initial;
+  }
+
+  get scope() {
+    if (!this.snapshot) return null;
+    return this.snapshot.runtime.status === 'connected'
+      ? this.snapshot.runtime.scope
+      : this.snapshot.webView?.scope ?? null;
+  }
+
+  emitStateChange(next: NimiAppSessionSnapshot) {
+    this.snapshot = next;
+    this.dispatchEvent(new CustomEvent('nimi:state-change', { detail: { snapshot: next } }));
+  }
+
+  emitScopeChange(reason: string, retained = false) {
+    this.dispatchEvent(
+      new CustomEvent('nimi:scope-change', {
+        detail: { scope: this.scope, viewKey: this.scope?.viewKey ?? null, retained, reason },
+      }),
+    );
+  }
+
+  emitRevoked(reasonCode?: string) {
+    this.dispatchEvent(new CustomEvent('nimi:revoked', { detail: { reasonCode } }));
+  }
+}
+
+test('mobile workspace retires on manual-disconnect, signed-out, unavailable, and issues while retaining clean background suspend', () => {
+  const identityController = new AbortController();
+  const scopeController = new AbortController();
+  const connected = {
+    identity: { status: 'signed-in', signal: identityController.signal, user: { accountId: 'a' }, viewKey: 'mobile-identity' },
+    runtime: { status: 'connected', scope: { viewKey: 'conn-1', signal: scopeController.signal } },
+    busy: 'none',
+    issue: null,
+    pendingRevocation: false,
+    webView: null,
+  } as unknown as NimiAppSessionSnapshot;
+
+  assert.equal(workspaceAccess(connected, 'android')?.key, 'mobile-identity');
+  assert.equal(workspaceAccess(connected, 'android')?.scope?.viewKey, 'conn-1');
+
+  // (a) Mobile manual-disconnect retires workspace immediately
+  const manualDisconnect = {
+    ...connected,
+    runtime: { status: 'disconnected' as const, reason: 'manual-disconnect' as const },
+  } as unknown as NimiAppSessionSnapshot;
+  assert.equal(workspaceAccess(manualDisconnect, 'android'), null);
+
+  // Mobile explicit signed-out reason also retires workspace
+  const explicitSignedOutReason = {
+    ...connected,
+    runtime: { status: 'disconnected' as const, reason: 'signed-out' as const },
+  } as unknown as NimiAppSessionSnapshot;
+  assert.equal(workspaceAccess(explicitSignedOutReason, 'android'), null);
+
+  // (b) Mobile runtime.status === 'unavailable' and snapshot.issue !== null both retire workspace
+  const unavailable = {
+    ...connected,
+    runtime: { status: 'unavailable' as const },
+  } as unknown as NimiAppSessionSnapshot;
+  assert.equal(workspaceAccess(unavailable, 'android'), null);
+
+  const withIssue = {
+    ...connected,
+    runtime: { status: 'disconnected' as const },
+    issue: {
+      area: 'runtime' as const,
+      message: 'The primary PC binding or App source changed. Connect again.',
+      reasonCode: 'PRIMARY_RUNTIME_BINDING_CHANGED',
+    },
+  } as unknown as NimiAppSessionSnapshot;
+  assert.equal(workspaceAccess(withIssue, 'android'), null);
+
+  const connectedWithIssue = {
+    ...connected,
+    issue: {
+      area: 'runtime' as const,
+      message: 'Runtime error',
+      reasonCode: 'DIRECT_CONNECTION_UNAVAILABLE',
+    },
+  } as unknown as NimiAppSessionSnapshot;
+  assert.equal(workspaceAccess(connectedWithIssue, 'android'), null);
+
+  // (c) Mobile background suspend (disconnected without reason, no issue, no pendingRevocation) retains workspace
+  const suspended = {
+    ...connected,
+    runtime: { status: 'disconnected' as const },
+    issue: null,
+    pendingRevocation: false,
+  } as unknown as NimiAppSessionSnapshot;
+  const retained = workspaceAccess(suspended, 'android');
+  assert.ok(retained);
+  assert.equal(retained.key, 'mobile-identity');
+  assert.equal(retained.scope, null);
+
+  // Connecting and recovering without issues remain admissible on mobile
+  assert.equal(workspaceAccess({ ...connected, runtime: { status: 'connecting' as const } } as unknown as NimiAppSessionSnapshot, 'android')?.key, 'mobile-identity');
+  assert.equal(workspaceAccess({ ...connected, runtime: { status: 'recovering' as const } } as unknown as NimiAppSessionSnapshot, 'android')?.key, 'mobile-identity');
+});
+
+test('remote shell subscription holds revocation latch across same-tick pendingRevocation/revocation issues and clears on state-change-only explicit signed-out', () => {
+  const identityController = new AbortController();
+  const scopeController = new AbortController();
+  const connected = {
+    identity: { status: 'signed-in', signal: identityController.signal, user: { accountId: 'a' }, viewKey: 'mobile-identity' },
+    runtime: { status: 'connected', scope: { viewKey: 'conn-1', signal: scopeController.signal } },
+    busy: 'none',
+    issue: null,
+    pendingRevocation: false,
+    webView: null,
+  } as unknown as NimiAppSessionSnapshot;
+
+  const shell = new MockRemoteShell(connected);
+  const snapshots: Array<NimiAppSessionSnapshot | null> = [];
+  const sub = subscribeRemoteShellSession(shell, (next) => snapshots.push(next));
+
+  try {
+    assert.equal(sub.isRevoked(), false);
+    assert.equal(workspaceAccess(snapshots.at(-1) ?? null, 'android')?.key, 'mobile-identity');
+
+    // (d) Revocation arrives with same-tick pendingRevocation: true (even with runtime.reason === 'signed-out')
+    const pendingRevocationSignedOut = {
+      identity: { status: 'signed-out' as const },
+      runtime: { status: 'disconnected' as const, reason: 'signed-out' as const },
+      busy: 'sign-out' as const,
+      issue: null,
+      pendingRevocation: true,
+      webView: null,
+    } as unknown as NimiAppSessionSnapshot;
+    shell.snapshot = pendingRevocationSignedOut;
+    shell.emitRevoked('RUNTIME_CLIENT_SOURCE_PAUSED');
+    shell.emitScopeChange('revoked', false);
+    shell.emitStateChange(pendingRevocationSignedOut);
+
+    assert.equal(sub.isRevoked(), true);
+    assert.equal(snapshots.at(-1), null);
+    assert.equal(workspaceAccess(snapshots.at(-1) ?? null, 'android'), null);
+
+    // Same-tick revocation reasonCode must also stay locked even if pendingRevocation is false
+    const pausedIssueSnapshot = {
+      identity: { status: 'signed-out' as const },
+      runtime: { status: 'disconnected' as const, reason: 'signed-out' as const },
+      busy: 'none' as const,
+      issue: {
+        area: 'runtime' as const,
+        message: 'App source paused.',
+        reasonCode: 'RUNTIME_CLIENT_SOURCE_PAUSED',
+      },
+      pendingRevocation: false,
+      webView: null,
+    } as unknown as NimiAppSessionSnapshot;
+    shell.emitStateChange(pausedIssueSnapshot);
+    assert.equal(sub.isRevoked(), true);
+    assert.equal(snapshots.at(-1), null);
+
+    // Non-explicit signed-out (missing runtime.reason === 'signed-out') keeps revocation latch
+    const unexpectedSignedOut = {
+      identity: { status: 'signed-out' as const },
+      runtime: { status: 'disconnected' as const },
+      busy: 'none' as const,
+      issue: null,
+      pendingRevocation: false,
+      webView: null,
+    } as unknown as NimiAppSessionSnapshot;
+    shell.emitStateChange(unexpectedSignedOut);
+    assert.equal(sub.isRevoked(), true);
+    assert.equal(snapshots.at(-1), null);
+
+    // nimi:state-change-only explicit signed-out clears revoked = false cleanly
+    const cleanSignedOut = {
+      identity: { status: 'signed-out' as const },
+      runtime: { status: 'disconnected' as const, reason: 'signed-out' as const },
+      busy: 'none' as const,
+      issue: null,
+      pendingRevocation: false,
+      webView: null,
+    } as unknown as NimiAppSessionSnapshot;
+    shell.emitStateChange(cleanSignedOut);
+
+    assert.equal(sub.isRevoked(), false);
+    assert.equal(snapshots.at(-1), cleanSignedOut);
+    assert.equal(workspaceAccess(snapshots.at(-1) ?? null, 'android'), null);
+    assert.equal(workspaceAccess(snapshots.at(-1) ?? null, 'web'), null);
+  } finally {
+    sub.dispose();
+  }
+});
+
+test('remote shell subscription retires immediately on manual-disconnect and converges cleanly on state-change-only explicit signed-out', () => {
+  const identityController = new AbortController();
+  const scopeController = new AbortController();
+  const connected = {
+    identity: { status: 'signed-in', signal: identityController.signal, user: { accountId: 'a' }, viewKey: 'mobile-identity' },
+    runtime: { status: 'connected', scope: { viewKey: 'conn-1', signal: scopeController.signal } },
+    busy: 'none',
+    issue: null,
+    pendingRevocation: false,
+    webView: null,
+  } as unknown as NimiAppSessionSnapshot;
+
+  const shell = new MockRemoteShell(connected);
+  const snapshots: Array<NimiAppSessionSnapshot | null> = [];
+  const sub = subscribeRemoteShellSession(shell, (next) => snapshots.push(next));
+
+  try {
+    assert.equal(workspaceAccess(snapshots.at(-1) ?? null, 'android')?.key, 'mobile-identity');
+
+    // (e) manual-disconnect fires scope-change first (retiring immediately) then state-change
+    const manualDisconnect = {
+      identity: { status: 'signed-in', signal: identityController.signal, user: { accountId: 'a' }, viewKey: 'mobile-identity' },
+      runtime: { status: 'disconnected' as const, reason: 'manual-disconnect' as const },
+      busy: 'none' as const,
+      issue: null,
+      pendingRevocation: false,
+      webView: null,
+    } as unknown as NimiAppSessionSnapshot;
+    shell.snapshot = manualDisconnect;
+    shell.emitScopeChange('manual-disconnect', false);
+    assert.equal(sub.isRevoked(), false);
+    assert.equal(snapshots.at(-1), null);
+    assert.equal(workspaceAccess(snapshots.at(-1) ?? null, 'android'), null);
+
+    shell.emitStateChange(manualDisconnect);
+    assert.equal(sub.isRevoked(), false);
+    assert.equal(snapshots.at(-1), manualDisconnect);
+    assert.equal(workspaceAccess(snapshots.at(-1) ?? null, 'android'), null);
+    assert.equal(workspaceAccess(snapshots.at(-1) ?? null, 'web'), null);
+
+    // Subsequent nimi:state-change-only explicit signed-out (no scope-change because scope was already null) converges cleanly
+    identityController.abort();
+    const cleanSignedOut = {
+      identity: { status: 'signed-out' as const },
+      runtime: { status: 'disconnected' as const, reason: 'signed-out' as const },
+      busy: 'none' as const,
+      issue: null,
+      pendingRevocation: false,
+      webView: null,
+    } as unknown as NimiAppSessionSnapshot;
+    shell.emitStateChange(cleanSignedOut);
+    assert.equal(sub.isRevoked(), false);
+    assert.equal(snapshots.at(-1), cleanSignedOut);
+    assert.equal(workspaceAccess(snapshots.at(-1) ?? null, 'android'), null);
+    assert.equal(workspaceAccess(snapshots.at(-1) ?? null, 'web'), null);
+  } finally {
+    sub.dispose();
+  }
 });

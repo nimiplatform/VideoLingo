@@ -16,20 +16,29 @@ export function SubtitleIssue({ message, t }: { message: string; t: ReturnType<t
   </div>;
 }
 
-export function WorkflowStatus({ workflowId, locale, read, control, onRunning, audioOnly = false }: {
-  audioOnly?: boolean; workflowId?: string; locale: string; read: (id: string) => Promise<Batch>; control: (id: string, action: 'resume' | 'pause' | 'stop') => Promise<Batch>;
+export function WorkflowStatus({ workflowId, locale, read, control, onRunning, audioOnly = false, connected = true, disabled = false }: {
+  audioOnly?: boolean; connected?: boolean; disabled?: boolean; workflowId?: string; locale: string; read: (id: string) => Promise<Batch>; control: (id: string, action: 'resume' | 'pause' | 'stop') => Promise<Batch>;
   onRunning: (running: boolean) => void;
 }) {
   const t = translator(locale);
   const [flow, setFlow] = useState<Batch>(), [error, setError] = useState(''), [busy, setBusy] = useState(false);
   useEffect(() => { onRunning(flow?.state === 'running'); }, [flow?.state, workflowId]);
   useEffect(() => {
-    setFlow(undefined); setError(''); if (!workflowId) return;
+    setFlow(undefined); setError('');
+  }, [workflowId]);
+  useEffect(() => {
+    if (!workflowId || !connected) return;
     let active = true;
-    const update = () => { void read(workflowId).then(value => { if (active) setFlow(value); }).catch(error => { if (active) setError(errorText(error)); }); };
+    const update = () => {
+      void read(workflowId).then(value => {
+        if (active) { setFlow(value); setError(''); }
+      }).catch(error => {
+        if (active && !(error instanceof DOMException && error.name === 'AbortError')) setError(errorText(error));
+      });
+    };
     update(); const timer = setInterval(update, 1800);
     return () => { active = false; clearInterval(timer); };
-  }, [workflowId]);
+  }, [workflowId, connected]);
   if (!workflowId) return null;
   const item = flow?.items[0];
   const message = error || item?.error;
@@ -46,8 +55,8 @@ export function WorkflowStatus({ workflowId, locale, read, control, onRunning, a
     <progress aria-label={t('Processing steps', '处理步骤')} value={finished ? order.length : current} max={order.length} style={{ width: '100%' }} />
     {message && <SubtitleIssue message={message} t={t} />}
     {item?.noSpeech && <p>{t('No speech was detected.', '未识别到语音。')}</p>}
-    <div className="vl-row"><Button disabled={busy || !flow || flow.state === 'running' || flow.state === 'completed'} onClick={() => act('resume')}>{t('Resume with saved settings', '按原设置继续')}</Button>
-      <Button tone="secondary" disabled={busy || flow?.state !== 'running'} onClick={() => act('pause')}>{t('Pause and retain progress', '暂停并保留进度')}</Button>
-      <Button tone="secondary" disabled={busy || flow?.state === 'completed'} onClick={() => act('stop')}>{t('Stop', '停止')}</Button></div>
+    <div className="vl-row"><Button disabled={disabled || !connected || busy || !flow || flow.state === 'running' || flow.state === 'completed'} onClick={() => act('resume')}>{t('Resume with saved settings', '按原设置继续')}</Button>
+      <Button tone="secondary" disabled={disabled || !connected || busy || flow?.state !== 'running'} onClick={() => act('pause')}>{t('Pause and retain progress', '暂停并保留进度')}</Button>
+      <Button tone="secondary" disabled={disabled || !connected || busy || flow?.state === 'completed'} onClick={() => act('stop')}>{t('Stop', '停止')}</Button></div>
   </section>;
 }

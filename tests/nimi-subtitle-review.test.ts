@@ -2,7 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { Projects } from '../src-electron/projects.ts';
-import { formatSrt, parseSrt, sourceSubtitleCues, subtitleIssues, subtitleOutputs, subtitleKey, type SubtitleContent } from '../src-electron/subtitles.ts';
+import { formatSrt, formatSrtTime, parseSrt, sourceSubtitleCues, subtitleIssues, subtitleOutputs, subtitleKey, type SubtitleContent } from '../src-electron/subtitles.ts';
 import type { VideoLingoProject } from '../src-electron/project-types.ts';
 
 const id = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
@@ -147,4 +147,28 @@ test('failed storage and an active batch cannot replace the saved subtitle revis
   f.failWrites(); await assert.rejects(f.projects.saveSubtitles(id, loaded), /Storage refused/);
   assert.equal(f.records.get(id)!.subtitleRevision, undefined);
   assert.deepEqual(f.records.get(id)!.dubbing, f.original.dubbing);
+});
+
+test('cue timestamps format cleanly for timeline seeking and round-trip across bilingual save and reopen', async () => {
+  assert.equal(formatSrtTime(100), '00:00:00,100');
+  assert.equal(formatSrtTime(3723456), '01:02:03,456');
+  const f = setup();
+  const initial = await f.projects.subtitles(id);
+  const editedTranslation = formatSrt([
+    { start: 100, end: 1000, text: '第一句修订。' },
+    { start: 1200, end: 2300, text: '第二句修订。' },
+  ]);
+  await f.projects.saveSubtitles(id, {
+    ...initial,
+    display: { source: initial.display.source, translation: editedTranslation },
+  });
+  const reopened = await f.projects.subtitles(id);
+  assert.equal(reopened.origin, 'user');
+  assert.deepEqual(parseSrt(reopened.display.source).map(cue => [cue.start, cue.end]), [[100, 1000], [1200, 2300]]);
+  assert.deepEqual(parseSrt(reopened.display.translation), [
+    { start: 100, end: 1000, text: '第一句修订。' },
+    { start: 1200, end: 2300, text: '第二句修订。' },
+  ]);
+  const combined = Buffer.from(f.assets.get(reopened.files['output/src_trans.srt']!)!).toString('utf8');
+  assert.ok(combined.includes('00:00:00,100 --> 00:00:01,000\nFirst line.\n第一句修订。'));
 });

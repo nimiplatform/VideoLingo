@@ -2,6 +2,7 @@
 import os
 from pathlib import Path
 import sys
+sys.dont_write_bytecode = True
 
 if len(sys.argv) > 1 and sys.argv[1] == "worker":
     from core.nimi_worker import run_main

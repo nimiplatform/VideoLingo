@@ -25,11 +25,11 @@ export function parseSrt(value: string): SubtitleCue[] {
   });
 }
 
-function time(ms: number): string {
+export function formatSrtTime(ms: number): string {
   return `${String(Math.floor(ms / 3600000)).padStart(2, '0')}:${String(Math.floor(ms / 60000) % 60).padStart(2, '0')}:${String(Math.floor(ms / 1000) % 60).padStart(2, '0')},${String(ms % 1000).padStart(3, '0')}`;
 }
 export function formatSrt(cues: SubtitleCue[]): string {
-  return cues.map((cue, index) => `${index + 1}\n${time(cue.start)} --> ${time(cue.end)}\n${cue.text}\n`).join('\n');
+  return cues.map((cue, index) => `${index + 1}\n${formatSrtTime(cue.start)} --> ${formatSrtTime(cue.end)}\n${cue.text}\n`).join('\n');
 }
 
 export function sourceSubtitleCues(text: string, durationMs: number): SubtitleCue[] {

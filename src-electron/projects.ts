@@ -18,7 +18,8 @@ import { modelSetupMessage, projectModels } from './ai-slots.js';
 import { businessSettings, DEFAULT_BUSINESS_SETTINGS, LEGACY_DEFAULT_BUSINESS_SETTINGS, pythonBusinessSettings, translationSettings, validateBusinessSettings, validSourceLanguage, type BusinessSettings } from './business-settings.js';
 
 type Services = { storage: NimiLocalAppClient['storage']; aiConfig: Pick<NimiLocalAppClient['aiConfig'], 'get' | 'listOptions'>; ai: Pick<NimiLocalAppAIConsumptionClient, 'scenarioJobs' | 'text' | 'artifacts'> };
-type Activity = { runId: string; epoch: number; abort: AbortController; pause: boolean; runtimeJobId?: string; done?: Promise<void> };
+type ActivityKind = 'download' | 'media-preview' | 'transcribe' | 'separate' | 'nlp' | 'translate' | 'render-subtitles' | 'dub' | 'preview';
+type Activity = { kind: ActivityKind; runId: string; epoch: number; abort: AbortController; pause: boolean; runtimeJobId?: string; done?: Promise<void> };
 type Prepared = { chunks: { file: string; offsetSeconds: number; durationSeconds: number }[]; sampleRateHz: number; channels: number };
 type Consumed = { status: 'transcribed' | 'no-speech'; language: string; sourceLanguage: string; reportedLanguages: string[]; unreportedLanguageChunks: number; wordCount: number; text: string; files: string[] };
 type AssembledSeparation = { vocalsFile: string; backgroundFile: string; sampleRateHz: number; channels: number; durationSeconds: number; frames: number };
@@ -428,10 +429,14 @@ export class Projects {
     if (input.cookiesAssetPath && !new RegExp(`^projects/${id}/download-cookies/[0-9a-f-]+\\.txt$`).test(input.cookiesAssetPath)) throw new Error('Choose this project’s cookie file');
     return this.serial(async () => {
       this.guard(epoch); this.assertOwner(id);
-      if (this.activities.has(id)) throw new Error('Stop the current project task first');
+      const active = this.activities.get(id);
+      if (active) {
+        if (active.kind === 'download') return this.get(id);
+        throw new Error('Stop the current project task first');
+      }
       const project = await this.get(id); this.assertEditable(project);
       if (project.source) throw new Error('Create an empty project for the new URL');
-      const task: Activity = { epoch, runId: randomUUID(), abort: new AbortController(), pause: false };
+      const task: Activity = { kind: 'download', epoch, runId: randomUUID(), abort: new AbortController(), pause: false };
       const sanitizedInput: DownloadInput = fromTunnel && input.proxy !== ''
         ? { url: input.url, resolution: input.resolution, ...(input.cookiesAssetPath ? { cookiesAssetPath: input.cookiesAssetPath } : {}) }
         : input;
@@ -478,11 +483,15 @@ export class Projects {
     projectId(id);
     return this.serial(async () => {
       this.assertOwner(id);
-      if (this.activities.has(id)) throw new Error('Wait for the current project task before preparing a preview');
+      const active = this.activities.get(id);
+      if (active) {
+        if (active.kind === 'media-preview') return this.get(id);
+        throw new Error('Wait for the current project task before preparing a preview');
+      }
       const project = await this.get(id); this.assertEditable(project);
       if (!project.source) throw new Error('Import the original media first');
       if (project.mediaPreview?.sourceHash === project.source.sha256 && project.mediaPreview.state === 'completed') return project;
-      const task: Activity = { runId: randomUUID(), epoch: this.epoch, abort: new AbortController(), pause: false };
+      const task: Activity = { kind: 'media-preview', runId: randomUUID(), epoch: this.epoch, abort: new AbortController(), pause: false };
       project.mediaPreview = { sourceHash: project.source.sha256, state: 'preparing' }; project.runId = task.runId;
       this.activities.set(id, task);
       try { await this.save(project, task.epoch); } catch (error) { this.activities.delete(id); throw error; }
@@ -514,13 +523,17 @@ export class Projects {
     projectId(id); this.assertOwner(id, owner);
     return this.serial(async () => {
       this.assertOwner(id, owner);
-      if (this.activities.has(id)) throw new Error('Wait for the current project task');
+      const active = this.activities.get(id);
+      if (active) {
+        if (active.kind === 'render-subtitles') return this.get(id);
+        throw new Error('Wait for the current project task');
+      }
       const project = await this.get(id); this.assertEditable(project);
       if (!project.source || project.translation?.state !== 'completed') throw new Error('Complete translation first');
       if (project.source.mediaType.startsWith('audio/')) throw new Error('Audio sources export subtitle files without video');
       await this.validSubtitleReview(project, ['display']);
       const files = subtitleFiles(project), key = subtitleKey(project)!;
-      const task: Activity = { runId: randomUUID(), epoch: this.epoch, abort: new AbortController(), pause: false };
+      const task: Activity = { kind: 'render-subtitles', runId: randomUUID(), epoch: this.epoch, abort: new AbortController(), pause: false };
       project.state = 'rendering'; project.runId = task.runId; delete project.error;
       this.activities.set(id, task);
       try { await this.save(project, task.epoch); } catch (error) { this.activities.delete(id); throw error; }
@@ -553,7 +566,11 @@ export class Projects {
     if (!validSourceLanguage(languageHint)) throw new Error('Unsupported source language');
     return this.serial(async () => {
       this.assertOwner(id, owner);
-      if (this.activities.has(id)) return this.get(id);
+      const active = this.activities.get(id);
+      if (active) {
+        if (active.kind === 'transcribe') return this.get(id);
+        throw new Error('Wait for the current project task');
+      }
       const project = await this.get(id); this.assertEditable(project);
       if (!project.source) throw new Error('Import media first');
       if (project.sourceSubtitles) throw new Error('Remove the source SRT to transcribe the media');
@@ -574,7 +591,7 @@ export class Projects {
       if (reusable && (project.languageHint !== languageHint || sourceChanged)) throw new Error('Resume the existing Job with its original source and language setting');
       if (expired && sourceChanged) throw new Error('Resume the expired Job with its original source settings');
       const selectionKey = reusable ? project.selectionKey! : await this.selectionKey('audio.transcribe');
-      const task: Activity = { runId: randomUUID(), epoch: this.epoch, abort: new AbortController(), pause: false };
+      const task: Activity = { kind: 'transcribe', runId: randomUUID(), epoch: this.epoch, abort: new AbortController(), pause: false };
       this.activities.set(id, task);
       // An automatic transcript can have timed words but no language. Let the
       // user supply that metadata without sending the same audio a second time.
@@ -605,7 +622,11 @@ export class Projects {
     projectId(id);
     return this.serial(async () => {
       this.assertOwner(id, owner);
-      if (this.activities.has(id)) return this.get(id);
+      const active = this.activities.get(id);
+      if (active) {
+        if (active.kind === 'separate') return this.get(id);
+        throw new Error('Wait for the current project task');
+      }
       const project = await this.get(id); this.assertEditable(project);
       if (!project.source) throw new Error('Import media first');
       if (project.runtimeJobId) throw new Error('Resume the interrupted transcription before starting separation');
@@ -619,7 +640,7 @@ export class Projects {
       if (!stage || (!reusable && !expired && (stage.selectionKey !== key || stage.state === 'completed'))) {
         project.separation = { state: 'running', selectionKey: key, pairs: [], currentChunk: 0, sourceSettings };
       } else { stage.state = 'running'; stage.selectionKey = key; delete stage.error; }
-      const task: Activity = { runId: randomUUID(), epoch: this.epoch, abort: new AbortController(), pause: false };
+      const task: Activity = { kind: 'separate', runId: randomUUID(), epoch: this.epoch, abort: new AbortController(), pause: false };
       this.activities.set(id, task);
       project.runId = task.runId; project.state = 'separating'; delete project.error;
       try { await this.save(project, task.epoch); }
@@ -930,7 +951,11 @@ export class Projects {
     projectId(id);
     return this.serial(async () => {
       this.assertOwner(id, owner);
-      if (this.activities.has(id)) throw new Error('Wait for the current project task');
+      const active = this.activities.get(id);
+      if (active) {
+        if (active.kind === 'nlp') return this.get(id);
+        throw new Error('Wait for the current project task');
+      }
       const project = await this.get(id); this.assertEditable(project);
       if (project.sourceSubtitles) throw new Error('Remove the source SRT to use automatic splitting');
       const inputPath = project.outputPaths.find(value => value.endsWith('/cleaned_chunks.xlsx'));
@@ -946,7 +971,7 @@ export class Projects {
         project.nlp = { state: 'running', selectionKey, inputPath, jobs: {} };
       }
       project.nlp.state = 'running'; delete project.nlp.error; delete project.nlp.failure;
-      const task: Activity = { runId: randomUUID(), epoch: this.epoch, abort: new AbortController(), pause: false };
+      const task: Activity = { kind: 'nlp', runId: randomUUID(), epoch: this.epoch, abort: new AbortController(), pause: false };
       project.state = 'annotating'; project.runId = task.runId;
       this.activities.set(id, task);
       try { await this.save(project, task.epoch); } catch (error) { this.activities.delete(id); throw error; }
@@ -993,7 +1018,11 @@ export class Projects {
     if (input.customTermsAssetPath && !new RegExp(`^projects/${id}/terms/[0-9a-f-]+\\.xlsx$`).test(input.customTermsAssetPath)) throw new Error('Choose a terminology workbook from this project');
     return this.serial(async () => {
       this.assertOwner(id, owner);
-      if (this.activities.has(id)) throw new Error('Wait for the current project task');
+      const active = this.activities.get(id);
+      if (active) {
+        if (active.kind === 'translate') return this.get(id);
+        throw new Error('Wait for the current project task');
+      }
       const project = await this.get(id); this.assertEditable(project);
       const settings = validateBusinessSettings(runSettings || businessSettings(project));
       const supplied = project.sourceSubtitles;
@@ -1026,7 +1055,7 @@ export class Projects {
       }
       project.translation!.settings = settings;
       project.translation!.state = 'running'; delete project.translation!.error; delete project.translation!.failure;
-      const task: Activity = { runId: randomUUID(), epoch: this.epoch, abort: new AbortController(), pause: false };
+      const task: Activity = { kind: 'translate', runId: randomUUID(), epoch: this.epoch, abort: new AbortController(), pause: false };
       project.state = 'translating'; project.runId = task.runId; this.activities.set(id, task);
       try { await this.save(project, task.epoch); } catch (error) { this.activities.delete(id); throw error; }
       task.done = this.runTranslation(project, task, textSelection).catch(error => console.error('Translation cleanup failed:', errorText(error)))
@@ -1143,7 +1172,11 @@ export class Projects {
     input = validateDubbingInput(id, input);
     return this.serial(async () => {
       this.assertOwner(id, owner);
-      if (this.activities.has(id)) throw new Error('Wait for the current project task');
+      const active = this.activities.get(id);
+      if (active) {
+        if (active.kind === 'dub') return this.get(id);
+        throw new Error('Wait for the current project task');
+      }
       const project = await this.get(id); this.assertEditable(project);
       if (!project.source || project.translation?.state !== 'completed') throw new Error('Complete subtitles first');
       await this.validSubtitleReview(project, input.burnSubtitles ? ['display', 'dubbing'] : ['dubbing']);
@@ -1168,7 +1201,7 @@ export class Projects {
       }
       project.dubbingSettings = input;
       project.dubbing!.state = 'running'; delete project.dubbing!.error; delete project.dubbing!.failure;
-      const task: Activity = { runId: randomUUID(), epoch: this.epoch, abort: new AbortController(), pause: false };
+      const task: Activity = { kind: 'dub', runId: randomUUID(), epoch: this.epoch, abort: new AbortController(), pause: false };
       project.state = 'dubbing'; project.runId = task.runId; this.activities.set(id, task);
       try { await this.save(project, task.epoch); } catch (error) { this.activities.delete(id); throw error; }
       task.done = this.runDubbing(project, task).catch(error => console.error('Dubbing cleanup failed:', errorText(error)))
@@ -1252,7 +1285,7 @@ export class Projects {
         if (!input.referenceAssetPath) throw new Error('Choose a reference audio file');
         await this.selectionKey('voice.create');
       }
-      const task: Activity = { runId: randomUUID(), epoch: this.epoch, abort: new AbortController(), pause: false };
+      const task: Activity = { kind: 'preview', runId: randomUUID(), epoch: this.epoch, abort: new AbortController(), pause: false };
       project.preview = { kind: input.kind, state: 'running', input };
       project.runId = task.runId; project.state = input.kind === 'translation' ? 'translating-preview' : 'voice-preview';
       this.activities.set(id, task);

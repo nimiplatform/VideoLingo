@@ -38,7 +38,13 @@ export function BatchPanel({ locale, bound, command, importFile, beginUrl, readS
   useEffect(() => {
     if (!bound || !batch?.id || batch.state !== 'running') return;
     let active = true;
-    const timer = setInterval(() => { void command<Batch>('batch.get', { batchId: batch.id }).then(value => { if (active) setBatch(value); }).catch(error => { if (active) setError(errorText(error)); }); }, 1800);
+    const timer = setInterval(() => {
+      void command<Batch>('batch.get', { batchId: batch.id }).then(value => {
+        if (active) { setBatch(value); setError(''); }
+      }).catch(error => {
+        if (active && !(error instanceof DOMException && error.name === 'AbortError')) setError(errorText(error));
+      });
+    }, 1800);
     return () => { active = false; clearInterval(timer); };
   }, [bound, batch?.id, batch?.state]);
   const add = (project: VideoLingoProject) => {
