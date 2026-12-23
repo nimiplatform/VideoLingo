@@ -1,3 +1,8 @@
+# VideoLingo 0.2.8 for Nimi
+
+- Upgrade to `@nimiplatform/app-shell` 0.28.0, `@nimiplatform/sdk` 0.27.1, `@nimiplatform/app-tools` 0.18.1, and `@nimiplatform/kit` 0.27.0 with strict session snapshot (`revoked` / stable `viewKey`) lifecycle handling.
+- Harden mobile manual-disconnect / unavailable lifecycle handling, revoked sign-out latching, and zero-`.pyc` packaged backend verification.
+
 # VideoLingo 0.2.7 for Nimi
 
 - Check that the bundled media probe can run before processing recordings.
