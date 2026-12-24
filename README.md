@@ -1,3 +1,9 @@
+> **Independent Nimi adaptation** of [Huanshere/VideoLingo](https://github.com/Huanshere/VideoLingo)
+>
+> Nimi maintains this unofficial fork. No upstream endorsement is implied. [Report issues with this version to Nimi](https://github.com/nimiplatform/VideoLingo/issues).
+>
+> Upstream maintainers are welcome to take over the integration. We honor requests to remove it even when the license allows continued use. [Adaptation policy](https://github.com/nimiplatform/nimi/blob/main/OPEN_SOURCE_ADAPTATIONS.md) · [ecosystem@nimi.ai](mailto:ecosystem@nimi.ai)
+
 # VideoLingo for Nimi
 
 Import a video, transcribe it, review the translation and export subtitles or a dubbed video. See the [app guide](NIMI_APP.md) for the first project.
@@ -177,6 +183,8 @@ This project is licensed under the Apache 2.0 License. Special thanks to the fol
 [Qwen3-ASR](https://github.com/Qwen/Qwen3-ASR), [MLX Audio](https://github.com/Blaizzy/mlx-audio), [whisperX](https://github.com/m-bain/whisperX), [yt-dlp](https://github.com/yt-dlp/yt-dlp), [json_repair](https://github.com/mangiucugna/json_repair), [BELLE](https://github.com/LianjiaTech/BELLE)
 
 ## 📬 Contact Me
+
+For the Nimi edition, [report issues to Nimi](https://github.com/nimiplatform/VideoLingo/issues). The following channels are for the original project.
 
 - Submit [Issues](https://github.com/Huanshere/VideoLingo/issues) or [Pull Requests](https://github.com/Huanshere/VideoLingo/pulls) on GitHub
 - DM me on Twitter: [@Huanshere](https://twitter.com/Huanshere)
